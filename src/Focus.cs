@@ -1,0 +1,37 @@
+using System.Runtime.InteropServices;
+namespace DeskPilot;
+internal sealed partial class Workspace
+{
+    nint previousWindow,mouseOrigin,lastActive,foregroundHook;
+    delegate void ForegroundEvent(nint hook,uint kind,nint window,int obj,int child,uint thread,uint time);
+    ForegroundEvent? onFocus;
+    [DllImport("user32.dll")] static extern nint SetWinEventHook(uint low,uint high,nint module,ForegroundEvent callback,uint pid,uint tid,uint flags);
+    [DllImport("user32.dll")] static extern bool UnhookWinEvent(nint hook);
+    // WM_ACTIVATE can omit the previous HWND across input queues (e.g. packaged apps).
+    // Keep one volatile handle, never a list of titles, pixels or input events.
+    void TrackFocus(bool enabled){
+        if(foregroundHook!=0){UnhookWinEvent(foregroundHook);foregroundHook=0;}
+        lastActive=previousWindow=mouseOrigin=0;
+        if(!enabled)return;
+        lastActive=Desktop.Foreground();
+        onFocus??=(_,_,hwnd,_,_,_,_)=>{
+            if(!IsHandleCreated||IsDisposed||!autoContext.Checked||lastActive==hwnd)return;
+            if(hwnd==Handle&&running==null&&lastActive!=0)previousWindow=lastActive;
+            if(hwnd!=Handle&&running==null)previousWindow=0;
+            lastActive=hwnd;
+        };
+        foregroundHook=SetWinEventHook(3,3,0,onFocus,0,0,0);
+    }
+    // WM_MOUSEACTIVATE precedes the focus change on a click. For keyboard
+    // activation, WM_ACTIVATE supplies the previously active top-level window.
+    void ObserveActivation(Message m){
+        if(m.Msg==0x21&&autoContext.Checked)mouseOrigin=Desktop.Foreground();
+        if(m.Msg!=6)return;
+        if(((long)m.WParam&0xffff)!=0){
+            if(running==null&&autoContext.Checked)
+                previousWindow=m.LParam!=0?m.LParam:mouseOrigin!=0&&mouseOrigin!=Handle?mouseOrigin:
+                    lastActive!=Handle?lastActive:previousWindow;
+        }
+        mouseOrigin=0;
+    }
+}

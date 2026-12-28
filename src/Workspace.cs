@@ -1,0 +1,217 @@
+using System.Diagnostics;
+namespace DeskPilot;
+
+internal sealed partial class Workspace:Form
+{
+    readonly PromptBox input=new(){Multiline=true,MaxLength=2200,ScrollBars=ScrollBars.Vertical,BorderStyle=BorderStyle.None,
+        BackColor=Style.Surface,ForeColor=Style.Ink,AccessibleName="Your request",Font=new Font("Segoe UI",13)};
+    readonly RichTextBox log=new(){ReadOnly=true,BackColor=Style.Bg,ForeColor=Style.Ink,BorderStyle=BorderStyle.None,
+        DetectUrls=false,TabStop=false,AccessibleName="Conversation",Font=new Font("Segoe UI",11)};
+    readonly Label status=new(){ForeColor=Style.Green,UseMnemonic=false,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};
+    readonly Label meter=new(){ForeColor=Style.Muted,UseMnemonic=false,AutoEllipsis=true};
+    static readonly int[] Minutes=[3,6,15,30];
+    bool pausing,paused,redirect,externalActive;
+    protected override void OnActivated(EventArgs e){
+        base.OnActivated(e);
+        if(externalActive&&running!=null&&!running.IsCancellationRequested)PauseWork();
+    }
+    void PauseWork(bool replace=false){
+        if(running==null||running.IsCancellationRequested)return;
+        pausing=true;redirect=replace;
+        pause.Enabled=false;send.Enabled=false;
+        Status("Pausing…");running.Cancel();
+    }
+    void StopWork(){pausing=redirect=false;running?.Cancel();}
+    readonly Font tag=new("Segoe UI",9,FontStyle.Bold);
+    VisionSession? chat,warming;
+    readonly System.Windows.Forms.Timer idleWarm=new(){Interval=90000};
+    void DropWarm(){
+        idleWarm.Stop();
+        warming?.Dispose();warming=null;
+    }
+    void PrepareDraft(){
+        if(chat!=null||running!=null)return;
+        if(!Mode.IsTerra()||input.TextLength==0){DropWarm();return;}
+        if(warming!=null)return;
+        try{
+            warming=new VisionSession(Mode);
+            warming.Warm();
+            idleWarm.Start();
+        }catch(Exception){DropWarm();} // A real submit will report startup failures.
+    }
+    nint leaveVisible;
+    CancellationTokenSource? running;
+    bool selecting;
+    TaskCompletionSource<nint>? manual;
+    WindowContext? selected;
+    bool quit;
+    internal bool IsRunning=>running!=null||quit;
+    Provider Mode=>provider.SelectedIndex switch{0=>inference.SelectedIndex==1?Provider.TerraFast:Provider.Terra,1=>Provider.Subscription,2=>Provider.TerraLow,3=>Provider.Api,_=>throw new InvalidOperationException("Choose a model.")};
+    public Workspace(){
+        InitializeView();
+        provider.SelectionChanged+=()=>{inference.Enabled=provider.Enabled&&provider.SelectedIndex==0;DropWarm();PrepareDraft();};
+        inference.SelectionChanged+=()=>{DropWarm();PrepareDraft();};
+        input.TextChanged+=(_,_)=>PrepareDraft();
+        idleWarm.Tick+=(_,_)=>DropWarm();
+        Disposed+=(_,_)=>{DropWarm();idleWarm.Dispose();};
+        chrome.Click+=async(_,_)=>await SelectTarget();
+        send.Click+=async(_,_)=>await Submit();
+        pause.Click+=async(_,_)=>{if(paused)await Submit(true);else PauseWork();};
+        close.Click+=(_,_)=>{if(running!=null)StopWork();else Reset();};
+        input.KeyDown+=async(_,e)=>{if(e.KeyCode==Keys.Enter&&!e.Shift){e.SuppressKeyPress=true;await Submit();}};
+        FormClosing+=(_,e)=>{
+            if(running!=null){e.Cancel=true;quit=true;StopWork();return;}
+            chat?.Dispose();chat=null;
+        };
+        // Register before the initial activation, including a launch from another application.
+        HandleCreated+=(_,_)=>TrackFocus(autoContext.Checked);
+        if(IsHandleCreated)TrackFocus(autoContext.Checked);
+        Disposed+=(_,_)=>TrackFocus(false);
+        FormClosed+=(_,_)=>tag.Dispose();
+        Reset();
+    }
+    void Entry(string heading,string text){
+        if(heading is not ("ACTIVITY" or "WINDOW" or "TASK" or "USAGE")||
+           heading=="ACTIVITY"&&text.StartsWith("Switch to the window")){
+            feed.Append(heading,text);
+            if(running==null||heading=="CONNECT TAB"||text.StartsWith("Switch to the window"))
+                ShowDrawer(Drawer.Chat);
+        }
+        log.SelectionStart=log.TextLength;log.SelectionLength=0;
+        log.SelectionFont=tag;
+        log.SelectionColor=heading=="YOU"?Flight.Dim:Flight.Violet;
+        log.AppendText(heading+"\n");
+        log.SelectionFont=log.Font;log.SelectionColor=Flight.Ink;
+        log.AppendText(text.Trim()+"\n\n");
+        log.ScrollToCaret();
+    }
+    void Reset(){
+        HideNote();selected=null;
+        previousWindow=0;chrome.Text="Select window";chrome.Enabled=true;
+        pause.Enabled=paused=pausing=redirect=false;pause.Text="Pause   F8";
+        var previous=chat?.Usage;
+        chat?.Dispose();chat=null;
+        provider.Enabled=true;inference.Enabled=provider.SelectedIndex==0;close.Enabled=false;status.Text="Ready";input.Clear();ClearTranscript();
+        meter.Text=previous==null?"Routine navigation is automatic   ·   Esc stops the session":"Previous session   ·   "+previous;
+        feed.Append("HAIKU","What would you like me to do?\n\nDescribe a task above. Click the bar from any app to ask about its window. Auto context can share that window with the selected model when needed. Change this in Settings.");
+        TopMost=pin.Checked;
+        input.Hint=Hint;
+        ShowDrawer(Drawer.None);
+    }
+    protected override bool ProcessCmdKey(ref Message m,Keys key){
+        if(key==Keys.F8&&paused){pause.PerformClick();return true;}
+        if(key==Keys.Escape){
+            if(running!=null)StopWork();
+            else if(drawer!=Drawer.None)ShowDrawer(Drawer.None);
+            else WindowState=FormWindowState.Minimized;
+            return true;
+        }
+        return base.ProcessCmdKey(ref m,key);
+    }
+    protected override void WndProc(ref Message m){
+        ObserveActivation(m);
+        if(m.Msg==0x312){
+            if(m.WParam==55)manual?.TrySetResult(Desktop.Foreground());
+            if(m.WParam==52)StopWork();
+            if(m.WParam==54)PauseWork();
+
+        }
+        base.WndProc(ref m);
+        if(m.Msg==0x47)SyncPlate();
+    }
+    void Front(){
+        if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
+        Activate();Desktop.SetForegroundWindow(Handle);
+    }
+    void Status(string text){
+        status.Text=text;
+        if(chat!=null)meter.Text="Session   ·   "+chat.Usage;
+    }
+    async Task SelectTarget(){
+        if(running!=null||manual!=null)return;
+        if(!Desktop.RegisterHotKey(Handle,55,0x4006,74)){Status("Ctrl+Shift+J unavailable");return;}
+        selecting=true;manual=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        running=cancel;StartRun();Status("Focus a window and press Ctrl+Shift+J");
+        try{
+            selected=Desktop.IdentifyContext(await manual.Task.WaitAsync(cancel.Token));
+            Entry("WINDOW",selected==null?"No eligible window.":selected.Hint+" selected for next request.");
+        }catch(OperationCanceledException){selected=null;}
+        finally{
+            Desktop.UnregisterHotKey(Handle,55);manual=null;selecting=false;running=null;
+            EndRun();Front();input.Focus();if(quit)Close();
+        }
+    }
+    async Task Submit(bool resume=false){
+        var request=resume?chat?.PausedRequest:input.Text.Trim();
+        if(string.IsNullOrEmpty(request))return;
+        if(Trust.Secret(request)){Entry("STOPPED","Remove sensitive values from the request before sending it to the selected model.");return;}
+        if(running!=null){PauseWork(true);return;}
+        if(!Desktop.RegisterHotKey(Handle,52,0x4000,27)){Entry("STOPPED","Esc is already in use. End the other run before starting.");return;}
+        int minutes=Minutes[duration.SelectedIndex];
+        using var cancel=new CancellationTokenSource(TimeSpan.FromMinutes(minutes));
+        var focus=resume?null:selected??(autoContext.Checked?Desktop.IdentifyContext(previousWindow):null);
+        selected=null;previousWindow=0;
+        running=cancel;
+        bool hotkey=Desktop.RegisterHotKey(Handle,54,0x4000,119);
+        pause.Text=hotkey?"Pause   F8":"Pause";
+        pause.Enabled=true;
+        paused=pausing=redirect=false;
+        leaveVisible=0;
+        StartRun();
+        var clock=Stopwatch.StartNew();
+        bool reset=false;
+        if(chat==null)ClearTranscript();
+        HideNote();
+        if(chat==null&&warming?.ReadyFor(Mode)==true){
+            chat=warming;warming=null;
+        }
+        DropWarm();
+        chat??=new VisionSession(Mode);
+        var before=chat.Total;
+        var beforeWait=chat.ModelTime;
+        if(!resume)input.Clear();
+        Entry(resume?"RESUMING":"YOU",request);
+        Entry("TASK",$"{Mode.Label()}   ·   effort {Mode.Effort()}   ·   {(Pace)speed.SelectedIndex}   ·   {(VideoMode)video.SelectedIndex}   ·   {minutes} min");
+        send.AccessibleName="Redirect";hints.SetToolTip(send,"Redirect");
+        input.Hint="Type a new direction…";
+        video.Enabled=duration.Enabled=chrome.Enabled=inference.Enabled=provider.Enabled=speed.Enabled=cues.Enabled=autoMode.Enabled=autoContext.Enabled=false;
+        close.Enabled=true;close.Text="Stop   Esc";
+        try{
+            externalActive=true;
+            void Progress(string msg){Entry("ACTIVITY",msg);Status(msg);}
+            var reply=await chat.Run(request,focus,resume,autoMode.Checked,autoContext.Checked,cues.Checked,
+                (Pace)speed.SelectedIndex,(VideoMode)video.SelectedIndex,Handle,Progress,ShowNote,cancel.Token);
+            leaveVisible=chat.ShowTarget;
+            cancel.Token.ThrowIfCancellationRequested();
+            Entry(Mode.IsTerra()?"TERRA":"HAIKU",reply);
+
+        }catch(Exception)when(pausing&&cancel.IsCancellationRequested&&chat.PausedRequest!=null){
+            chat.Interrupt();paused=true;leaveVisible=0;
+            Entry("PAUSED","Completed steps are retained. Check any partial input. Resume or send a replacement request.");
+        }catch(OperationCanceledException){reset=true;Entry("STOPPED","No further actions. Input already performed remains. This session ended.");}
+        catch(Exception e){chat.Interrupt();Entry("STOPPED",e.Message+"\nConversation retained. Check partial edits.");}
+        finally{
+            Desktop.UnregisterHotKey(Handle,52);
+            if(hotkey)Desktop.UnregisterHotKey(Handle,54);
+            running=null;externalActive=false;
+            var delta=chat.Total-before;
+            meter.Text=$"{clock.Elapsed.TotalSeconds:F1} s   ·   {delta.Total:N0} this turn   ·   Session   {chat.Usage}";
+            Entry("USAGE",$"{clock.Elapsed.TotalSeconds:F2} s   ·   {delta.Summary()}   ·   {delta.Calls} {(delta.Calls==1?"call":"calls")}   ·   {(chat.ModelTime-beforeWait).TotalSeconds:F2} s model time"+(paused?"   ·   in-flight usage may be missing":""));
+            if(reset){chat.Dispose();chat=null;}
+            pause.Text=paused?"Resume":"Pause   F8";pause.Enabled=paused;
+            send.AccessibleName="Send";hints.SetToolTip(send,"Send");input.Hint=Hint;
+            status.Text=paused?"Paused":reset?"Session ended":"Ready for a follow-up";
+            close.Text="End session";close.Enabled=true;
+            provider.Enabled=chat==null;
+            inference.Enabled=provider.Enabled&&provider.SelectedIndex==0;
+            video.Enabled=duration.Enabled=chrome.Enabled=input.Enabled=send.Enabled=speed.Enabled=cues.Enabled=autoMode.Enabled=autoContext.Enabled=true;
+            bool keepTarget=!reset&&leaveVisible!=0&&Desktop.InFront(leaveVisible);
+            EndRun(keepTarget);
+            if(quit)BeginInvoke(Close);
+            else if(!keepTarget){Front();input.Focus();}
+            else ActiveControl=input;
+            if(paused&&redirect&&!quit)BeginInvoke(async()=>{if(paused&&redirect)await Submit();});
+        }
+    }
+}

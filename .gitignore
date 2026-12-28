@@ -1,0 +1,16 @@
+dist/
+src/bin/
+src/obj/
+tests/bin/
+tests/obj/
+captures/
+node_modules/
+lab/bin/
+lab/obj/
+native/obj/
+
+# Local article benchmark cache (download separately)
+lab/pages75/
+lab/*75.tar.gz
+lab/t75-*.log
+lab/check75.txt
