@@ -18,6 +18,8 @@ internal sealed class InputTrial:Form
     readonly List<(long Ms,Point Position)> motion=[];
     readonly string typed="Variable human typing test.";
     readonly Stopwatch clock=Stopwatch.StartNew();
+    [DllImport("user32.dll",EntryPoint="mouse_event")] static extern void MouseEvent(uint flags,int x,int y,int data,nint extra);
+    readonly bool repeat=Environment.GetCommandLineArgs().Contains("--interruptions");
     InputTrial()
     {
         Text="DeskPilot humanized input test";Width=680;Height=360;TopMost=true;
@@ -44,6 +46,9 @@ internal sealed class InputTrial:Form
     {
         Show();Activate();TopMost=true;field.Text=filler;
         await Task.Delay(700);
+        // Windows may give the front to another program during startup.
+        for(int i=0;i<10&&!Desktop.InFront(Handle);i++){Activate();Desktop.SetForegroundWindow(Handle);await Task.Delay(300);}
+        Check(Desktop.InFront(Handle),"the test window is in front");
         var stop=new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var desktop=new Desktop(stop.Token,Pace.Humanized);
         var context=Desktop.IdentifyContext(Handle)!;
@@ -136,16 +141,34 @@ internal sealed class InputTrial:Form
             await Task.Delay(100);
             Check(menus==1,"right click opens one menu");
             Progress("interruption");
-            field.FreezeCaret();
-            var bumpFrame=await desktop.Look(context);
-            events.Clear();
-            Cursor.Position=new(Math.Max(0,click.X-450),Math.Max(0,click.Y-180));
-            var bumped=desktop.Pointer(context,bumpFrame,new VisualAction("click",X:field.Width/2,Y:field.Height/2));
-            await Task.Delay(200);
-            Cursor.Position=new(Cursor.Position.X+90,Cursor.Position.Y+60);
-            bool refused=false;
-            try{await bumped;}catch(InteractionChangedException){refused=true;}
-            Check(refused&&!events.Any(x=>x.Mouse!=0),"a moved mouse stops the click before any press");
+            // Bump the mouse early, in mid stroke and near the target.
+            foreach(int moment in repeat?[..Enumerable.Range(0,45).Select(i=>20+i*11)]:new[]{60,155,200,315,380}){
+                field.FreezeCaret();
+                var bumpFrame=await desktop.Look(context);
+                events.Clear();
+                var from=new Point(Math.Max(0,click.X-450),Math.Max(0,click.Y-180));
+                Cursor.Position=from;
+                motion.Clear();
+                long begun=Stopwatch.GetTimestamp();
+                using var done=new CancellationTokenSource();
+                var watching=Watch(done.Token);
+                var bumped=desktop.Pointer(context,bumpFrame,new VisualAction("click",X:field.Width/2,Y:field.Height/2));
+                await Task.Delay(moment);
+                // Real relative movement, as a hand sends it. Setting the cursor position
+                // directly is not equivalent: Windows can undo it within a millisecond.
+                var at=Cursor.Position;
+                bool jump=moment%2==0;
+                if(jump)MouseEvent(1,90,60,0,0);
+                else for(int i=0;i<6;i++){MouseEvent(1,15,10,0,0);await Task.Delay(1);}
+                string outcome="click completed";
+                try{await bumped;}catch(InteractionChangedException e){outcome=e.Message;}
+                done.Cancel();await watching;
+                string trail=string.Join(" ",motion.Where(x=>x.Ms>=begun).Select(x=>$"{Stopwatch.GetElapsedTime(begun,x.Ms).TotalMilliseconds:F0}:{x.Position.X},{x.Position.Y}"));
+                bool stopped=outcome!="click completed"&&!events.Any(x=>x.Mouse!=0);
+                Check(stopped,$"a mouse {(jump?"jolt":"drift")} after {moment} ms stops the click ({outcome})"+(stopped?"":" / nudged from "+at+" / "+trail));
+                field.Focus();
+            }
+            if(repeat)return;
             field.Clear();field.Focus();events.Clear();
             Progress("type");
             await desktop.Keyboard(context,new VisualAction("type",typed),null);

@@ -155,7 +155,7 @@ static class Checks
     [STAThread]
     static int Main(string[] args){
         if(args is ["--settings-check"]){Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);Application.EnableVisualStyles();return UiTrial.HiddenSettings();}
-        if(args is ["--input-check"])return InputTrial.Main();
+        if(args is ["--input-check",..])return InputTrial.Main();
         const string tap="""{"op":"click","x":200,"y":110}""";
         Check(Valid("["+string.Join(',',Enumerable.Repeat(tap,8))+"]"),"eight visual actions");
         Check(!Valid("["+string.Join(',',Enumerable.Repeat(tap,9))+"]"),"reject excessive batches");
