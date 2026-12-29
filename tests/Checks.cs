@@ -155,6 +155,7 @@ static class Checks
     [STAThread]
     static int Main(string[] args){
         if(args is ["--settings-check"]){Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);Application.EnableVisualStyles();return UiTrial.HiddenSettings();}
+        if(args is ["--input-check"])return InputTrial.Main();
         const string tap="""{"op":"click","x":200,"y":110}""";
         Check(Valid("["+string.Join(',',Enumerable.Repeat(tap,8))+"]"),"eight visual actions");
         Check(!Valid("["+string.Join(',',Enumerable.Repeat(tap,9))+"]"),"reject excessive batches");
@@ -220,8 +221,8 @@ static class Checks
         var route=VisualAction.Parse("""[{"op":"open","value":"Chrome"},{"op":"visit","value":"https://example.org/path","readAhead":true}]""");
         var expanded=VisualAction.ExpandVisit(route,false);
         Check(InputPacing.LaunchAddress(expanded)&&expanded[^1].ReadAhead,"direct read uses guarded browser launch and keyboard");
-        foreach(string destination in new[]{"file:///foo","http://example.org","https://a@foo.org","https://127.0.0.1","https://localhost/","https://example.local/","https://example.org:90/","https://example.org/path with space","https://10.0.0.2/path"})
-            Check(!InputPacing.PublicAddress(destination),"blocked public route "+destination);
+        foreach(string destinationPoint in new[]{"file:///foo","http://example.org","https://a@foo.org","https://127.0.0.1","https://localhost/","https://example.local/","https://example.org:90/","https://example.org/path with space","https://10.0.0.2/path"})
+            Check(!InputPacing.PublicAddress(destinationPoint),"blocked public route "+destinationPoint);
         Check(!Valid("""[{"op":"visit","value":"https://example.org/"},{"op":"click","x":7,"y":8}]"""),"no blind click on destination");
         Check(!Valid("""[{"op":"open","value":"Notepad"},{"op":"visit","value":"https://example.org/"}]"""),"no visit in an editor");
         StreamChecks(image);
@@ -288,7 +289,36 @@ static class Checks
         Check(!Desktop.DraftCaption("*Other - Editor","Lake"),"reject unrelated title");
         Check(!Desktop.DraftCaption("*Lake view - Editor","Lake"),"cannot predict future title");
         Check(!Desktop.DraftCaption("*","Lake"),"reject empty title");
-        Check(Desktop.YieldEvery(Pace.Detailed)==1&&Desktop.YieldEvery(Pace.Balanced)==4,"bounded input cadence");
+        Check(Desktop.YieldEvery(Pace.Detailed)==1&&Desktop.YieldEvery(Pace.Balanced)==4&&Desktop.YieldEvery(Pace.Humanized)==1,"bounded input cadence");
+        var humanA=new HumanInput(867);
+        var humanB=new HumanInput(867);
+        var origin=new Point(80,90);
+        var targetPoint=new Point(930,610);
+        var path=humanA.Pointer(origin,targetPoint);
+        Check(path.At(0)==origin&&path.At(1)==targetPoint,"curved pointer preserves exact endpoints");
+        Check(path.At(.5)!=new Point((origin.X+targetPoint.X)/2,(origin.Y+targetPoint.Y)/2),"curved pointer is not a straight line");
+        var twin=humanB.Pointer(origin,targetPoint);
+        Check(path.Milliseconds==twin.Milliseconds&&Enumerable.Range(0,21).All(i=>path.At(i/20d)==twin.At(i/20d)),"seeded motion is reproducible");
+        foreach(var (far,tick) in new[]{(new Point(3,2),15d),(new Point(40,0),15d),(new Point(480,180),10d),(new Point(1800,900),15d),(new Point(3600,200),16d),(new Point(900,500),250d)}){
+            var stroke=humanA.Pointer(new(0,0),far);
+            var at=new Point(0,0);
+            double longest=0,elapsed=0;
+            int calls=0;
+            while(at!=far&&calls<2000){
+                // Every seventh sample arrives very late, as with a stalled timer.
+                elapsed+=++calls%7==0?300:tick;
+                var next=stroke.Next(elapsed);
+                longest=Math.Max(longest,Math.Sqrt(Math.Pow(next.X-at.X,2)+Math.Pow(next.Y-at.Y,2)));
+                at=next;
+            }
+            Check(at==far&&longest<=36,$"delayed samples stay short and arrive ({far.X},{far.Y}: {longest:F0} px)");
+        }
+        Check(humanA.Pointer(origin,origin).Milliseconds==0,"stationary pointer has no travel delay");
+        int[] gaps=[..Enumerable.Range(1,250).Select(i=>humanA.CharacterGap(new string('a',251),i))];
+        Check(gaps.All(g=>g>=35)&&gaps.Distinct().Count()>40&&gaps.Average()>65,"typing has varied per-character cadence");
+        Check(humanA.ButtonHold()>=48&&humanA.DoubleClickGap()>62,"mouse buttons have human holds and double-click gaps");
+        Check(Enumerable.Range(0,80).Select(_=>humanA.WheelGap()).Distinct().Count()>20,"wheel ticks are individually timed");
+        Check(humanA.ReadingMilliseconds(image)>=900,"reading interval is bounded below");
         Check(InputPacing.WheelMinimum(Pace.Detailed)==430&&InputPacing.WheelMinimum(Pace.Balanced)<215,"faster wheel retains detailed option");
         Check(InputPacing.Delay(new("paste"),Pace.Balanced,false)==440,"preserve clipboard wait");
         Check(InputPacing.AddressCommit(new("type","abc"),new("key","Enter")),"address commit sequence");

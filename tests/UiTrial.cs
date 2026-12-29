@@ -38,6 +38,9 @@ internal static class UiTrial
         Check(switches.Single(s=>s.Text=="Visual guides").Checked,"guidance is available on request");
         Check(!view.Visible,"settings fixture uses no foreground window");
         Check(research.Checked&&focus.Checked,"both automation and context default on");
+        var speeds=view.Controls.OfType<ChoiceStrip>().Single(c=>c.AccessibleName=="Speed");
+        var speedChoices=speeds.Controls.OfType<FlightButton>().ToArray();
+        Check(speedChoices.Length==4&&speedChoices[3].Selected&&speedChoices[3].Text=="Humanized","Humanized speed is the default");
         Check(view.ClientRectangle.Contains(research.Bounds)&&research.Bottom<focus.Top,"research row fits above context");
         research.Checked=false;
         Check(!research.Checked&&focus.Checked,"settings are independent");

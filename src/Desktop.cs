@@ -4,7 +4,7 @@ using System.Windows.Automation;
 using System.Text.RegularExpressions;
 namespace DeskPilot;
 
-internal enum Pace { Quick, Balanced, Detailed }
+internal enum Pace { Quick, Balanced, Detailed, Humanized }
 
 internal sealed class InteractionChangedException(string message):InvalidOperationException(message);
 
@@ -12,6 +12,7 @@ internal sealed class ControlLostException(string message):InvalidOperationExcep
 
 internal sealed partial class Desktop(CancellationToken stop,Pace pace)
 {
+    readonly HumanInput? human=pace==Pace.Humanized?new HumanInput():null;
     internal static int Travel(Pace mode, Point origin, Point destination)
     {
         double distance=Math.Sqrt(Math.Pow(origin.X-destination.X,2)+Math.Pow(origin.Y-destination.Y,2));
@@ -52,21 +53,27 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace)
     public int Clicks {get;private set;}
     public int Characters {get;private set;}
 
-    void Guard(nint target,bool dragging=false)
+    // own lists keys this program is holding down itself, during a chord.
+    void Guard(nint target,bool dragging=false,ushort[]? own=null)
     {
         stop.ThrowIfCancellationRequested();
-        if(GetAsyncKeyState(0x1b)<0) throw new OperationCanceledException();
+        bool Down(int key)=>GetAsyncKeyState(key)<0&&own?.Contains((ushort)key)!=true;
+        if(Down(0x1b)) throw new OperationCanceledException();
         if(!InFront(target))throw new InteractionChangedException("Stopped because focus changed.");
         if((GetAsyncKeyState(1)<0)!=dragging || GetAsyncKeyState(2)<0 ||
-           GetAsyncKeyState(16)<0 || GetAsyncKeyState(17)<0 || GetAsyncKeyState(18)<0 ||
-           GetAsyncKeyState(91)<0 || GetAsyncKeyState(92)<0)
+           Down(16) || Down(17) || Down(18) || Down(91) || Down(92))
             throw new InteractionChangedException("Stopped because a mouse or modifier key is held.");
     }
     static void Send(params Input[] events)
     {
         if(SendInput((uint)events.Length,events,Marshal.SizeOf<Input>())!=events.Length)
             throw new InvalidOperationException("Windows blocked the input.");
+        if(InputProbe!=null)foreach(var input in events)InputProbe(input.Kind,input.MouseFlags,input.Wheel,input.Character,input.KeyFlags,Cursor.Position);
     }
+    // Null in normal use. The Windows input test observes dispatched events,
+    // timestamps and cursor positions without adding a global keyboard/mouse hook.
+    internal static event Action<uint,uint,int,ushort,uint,Point>? InputProbe;
+    internal static void ResetInputProbe()=>InputProbe=null;
     internal static bool OnDisplay(Rectangle[] screens,Point point)=>screens.Any(bounds=>bounds.Contains(point));
     async Task Move(nint window,Point target,bool dragging=false,bool wheel=false,CancellationToken cancel=default)
     {
@@ -77,18 +84,21 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace)
         var screens=Screen.AllScreens.Select(s=>s.Bounds).ToArray();
         if(!OnDisplay(screens,target))throw new Reobserve("Target is off screen.");
         Metrics.Motion(origin!=target);
-        int duration=Travel(pace,origin,target)*(dragging?2:1);
-        if(wheel&&pace!=Pace.Detailed)duration=Math.Min(duration,pace==Pace.Quick?65:95);
+        HumanInput.Path? curved=null;
+        if(human!=null)curved=human.Pointer(origin,target,dragging);
+        int duration=curved!=null?(int)curved.Milliseconds:Travel(pace,origin,target)*(dragging?2:1);
+        if(wheel&&pace!=Pace.Detailed&&human==null)duration=Math.Min(duration,pace==Pace.Quick?65:95);
         var clock=Stopwatch.StartNew();
         while(expected!=target){
             cancel.ThrowIfCancellationRequested();
             token.ThrowIfCancellationRequested();
             Guard(window,dragging);
             CheckPointer(expected);
-            double fraction=Math.Min(1,clock.Elapsed.TotalMilliseconds/duration);
-            var step=new Point((int)Math.Round(origin.X+(target.X-origin.X)*fraction),(int)Math.Round(origin.Y+(target.Y-origin.Y)*fraction));
+            double fraction=Math.Min(1,clock.Elapsed.TotalMilliseconds/Math.Max(1,duration));
+            var step=curved?.Next(clock.Elapsed.TotalMilliseconds)??new Point((int)Math.Round(origin.X+(target.X-origin.X)*fraction),(int)Math.Round(origin.Y+(target.Y-origin.Y)*fraction));
             // The virtual desktop may have gaps between offset monitors.
             // Windows clamps such positions to a real edge. Never request them.
+            if(curved!=null&&step==expected){await Task.Delay(1,token);continue;}
             if(!OnDisplay(screens,step)){
                 if(dragging)throw new InteractionChangedException("Drag would leave the display.");
                 await Task.Delay(12,token);
@@ -96,7 +106,7 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace)
             }
             expected=step;
             Cursor.Position=expected;
-            await Task.Delay(12,token);
+            await Task.Delay(human?.MotionTick(fraction)??12,token).ConfigureAwait(false);
             // A display refresh may report a stale position briefly. Never click until it settles.
             if (Cursor.Position!=expected) {
                 for(int i=0;i<8&&Cursor.Position!=expected;i++){
@@ -115,10 +125,14 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace)
         int distance=Math.Max(Math.Abs(current.X-expected.X),Math.Abs(current.Y-expected.Y));
         if(distance>2) throw new InteractionChangedException($"The pointer moved {distance} px outside the planned path ({expected.X},{expected.Y} to {current.X},{current.Y}).");
     }
-    void Click()
+    async Task Click(nint h,Point? point=null,bool twice=false,bool second=false)
     {
-        Send(new Input{MouseFlags=2},new Input{MouseFlags=4});
-        
+        if(human!=null&&!second)await Task.Delay(human.BeforeClick(),stop);
+        Guard(h);
+        if(point is {} p){CheckPointer(p);if(!Hits(h,p))throw new Reobserve("Destination changed.");}
+        Send(new Input{MouseFlags=2});
+        try{if(human!=null)await Task.Delay(twice?human.DoubleClickHold():human.ButtonHold(),stop);}
+        finally{Send(new Input{MouseFlags=4});}
         Clicks++;
         Metrics.Clicked();
     }
@@ -191,10 +205,14 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace)
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(nint wnd,out uint pid);
     [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
     internal static nint Foreground()=>MainOf(Front());
-    static void Chord(nint h,ushort[] keys){
+    async Task Chord(nint h,ushort[] keys){
         if(!InFront(h))throw new InteractionChangedException("Keyboard target changed.");
         var down=keys.Select(k=>new Input{Kind=1,Key=k,KeyFlags=k is >=33 and <=40 or 45 or 46?1u:0u}).ToArray();
         var up=down.Reverse().Select(k=>{k.KeyFlags|=2;return k;}).ToArray();
-        try{Send([..down,..up]);}catch{Send(up);throw;}
+        if(human==null){try{Send([..down,..up]);}catch{Send(up);throw;}return;}
+        try{
+            for(int i=0;i<down.Length;i++){Guard(h,own:keys[..i]);Send(down[i]);await Task.Delay(human.KeyHold(),stop);}
+            foreach(var key in up){Send(key);await Task.Delay(human.Between(18,65),stop);}
+        }catch{Send(up);throw;}
     }
 }

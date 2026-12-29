@@ -232,10 +232,20 @@ internal sealed partial class Desktop
         if(a.Op=="move")return;
         if(hit!=null&&!SameControl(await hit,await Target(ctx,p)))throw new Reobserve("Control changed during approach.");
         FollowedLink=hit!=null&&(await hit).Link;
-        Guard(h);CheckPointer(p);
-        if(!ctx.Alive||!Hits(h,p))throw new Reobserve("Destination changed.");
         switch(a.Op){
-            case "scroll":Send(new Input{MouseFlags=0x800,Wheel=a.Amount!.Value*120});break;
+            case "scroll":
+                Guard(h);CheckPointer(p);
+                if(!ctx.Alive||!Hits(h,p))throw new Reobserve("Destination changed.");
+                if(human!=null){
+                    await Task.Delay(human.BeforeScroll(),stop);
+                    int amount=a.Amount!.Value;
+                    for(int tick=0;tick<Math.Abs(amount);tick++){
+                        Guard(h);CheckPointer(p);
+                        Send(new Input{MouseFlags=0x800,Wheel=Math.Sign(amount)*120});
+                        if(tick+1<Math.Abs(amount))await Task.Delay(human.WheelGap(),stop);
+                    }
+                }else Send(new Input{MouseFlags=0x800,Wheel=a.Amount!.Value*120});
+                break;
             case "drag":
                 var end=Locate(reference,a.X2!.Value,a.Y2!.Value);
                 if(!Hits(h,end))throw new Reobserve("Drag end outside window.");
@@ -244,13 +254,21 @@ internal sealed partial class Desktop
                 Send(new Input{MouseFlags=2});
                 try{await Move(h,end,true);}finally{Send(new Input{MouseFlags=4});}
                 break;
-            case "rightClick":Send(new Input{MouseFlags=8},new Input{MouseFlags=16});Metrics.Clicked();break;
+            case "rightClick":
+                if(human!=null)await Task.Delay(human.BeforeClick(),stop);
+                Guard(h);CheckPointer(p);
+                if(!ctx.Alive||!Hits(h,p))throw new Reobserve("Destination changed.");
+                Send(new Input{MouseFlags=8});
+                try{if(human!=null)await Task.Delay(human.ButtonHold(),stop);}
+                finally{Send(new Input{MouseFlags=16});}
+                Metrics.Clicked();break;
             default:
-                Click();
-                if(a.Op=="doubleClick"){
-                    await Task.Delay(62,stop);Guard(h);CheckPointer(p);
+                bool twice=a.Op=="doubleClick";
+                await Click(h,p,twice);
+                if(twice){
+                    await Task.Delay(human?.DoubleClickGap()??62,stop);Guard(h);CheckPointer(p);
                     if(!ctx.Alive||!Hits(h,p))throw new Reobserve("Second click cancelled.");
-                    Click();
+                    await Click(h,p,twice,second:true);
                 }
                 break;
         }
@@ -274,7 +292,7 @@ internal sealed partial class Desktop
         if(split>0)title=title[..split];
         return title.Length>0&&sent.StartsWith(title,StringComparison.Ordinal);
     }
-    internal static int YieldEvery(Pace speed)=>speed switch{Pace.Detailed=>1,Pace.Quick=>8,_=>4};
+    internal static int YieldEvery(Pace speed)=>speed switch{Pace.Detailed=>1,Pace.Humanized=>1,Pace.Quick=>8,_=>4};
     internal async Task<bool> AddressReady(WindowContext ctx,string expected){
         // Suggestions and accessibility values can lag the final SendInput event.
         // Poll only the same focused field. Never resend text or accept a partial match.
@@ -311,7 +329,7 @@ internal sealed partial class Desktop
         // Browsers append a selected suggestion. Enter would open that address
         // instead, so remove the suggestion and read the field again.
         if(field.Text.Length>expected.Length&&field.Text.StartsWith(expected,StringComparison.Ordinal)){
-            Chord(ctx.Window,[46]);
+            await Chord(ctx.Window,[46]);
             AddressNote="suggestion removed";
             return false;
         }
@@ -335,7 +353,7 @@ internal sealed partial class Desktop
         Guard(h);
         var key=a.Value?.ToLowerInvariant();
         // An open menu holds the keyboard. It has no editable field to verify.
-        if(a.Op=="key"&&expectedAddress==null&&MenuKeys.Contains(key!)&&Popups(h).Count>0){Chord(h,Chords.All[key!]);return;}
+        if(a.Op=="key"&&expectedAddress==null&&MenuKeys.Contains(key!)&&Popups(h).Count>0){await Chord(h,Chords.All[key!]);return;}
         var focus=KeyFocus(h);
         bool navigate=a.Op=="key"&&key is "ctrl+t" or "ctrl+l" or "ctrl+f" or "ctrl+tab" or "ctrl+shift+tab" or "alt+left" or "alt+right" or "tab" or "shift+tab" or "pageup" or "pagedown" or "ctrl+home" or "ctrl+end";
         async Task<Field> FocusedField(){
@@ -359,17 +377,19 @@ internal sealed partial class Desktop
         if(expectedAddress!=null&&(a.Op!="key"||key!="enter"||field?.RuntimeId!=expectedAddress.RuntimeId||field.Text!=expectedAddress.Text))
             throw new Reobserve("Address focus changed. Inspect the active field.");
         if(a.Op=="key"){
-            Chord(h,Chords.All[key!]);return;
+            await Chord(h,Chords.All[key!]);return;
         }
         if(a.Op=="paste"){
             if(ctx.App?.LocalEditor!=true||capture==null||field is not {Edit:true})throw new Handoff("Paste requires a verified local editable destination.");
             Clipboard.SetImage(capture);var sequence=GetClipboardSequenceNumber();
             await Task.Delay(65,stop);Ready();
             if(sequence==0||sequence!=GetClipboardSequenceNumber()||!Clipboard.ContainsImage())throw new Handoff("Clipboard changed.");
-            Chord(h,[17,86]);return;
+            await Chord(h,[17,86]);return;
         }
         if(field is not {Edit:true})throw new Reobserve("Focus an editable area before typing.");
         var value=a.Value!;
+        if(human!=null){await Task.Delay(human.TypeStart(),stop);Ready();}
+        bool addressInput=field.Address&&Web(ctx);
         if((Web(ctx)||field.Address||!field.Multiline)&&value.IndexOfAny(['\n','\t'])>=0)
             throw new Reobserve("This field requires plain single-line input.");
         var start=InteractionTiming.Now;
@@ -413,14 +433,16 @@ internal sealed partial class Desktop
                 field=next;Ready();
             }
             if(c is '\n' or '\t'){
+                if(human!=null){await Task.Delay(human.CharacterGap(value,typed),stop);Ready();}
                 separator=true;
-                Chord(h,[c=='\n'?(ushort)13:(ushort)9]);
+                await Chord(h,[c=='\n'?(ushort)13:(ushort)9]);
             }else Send(new Input{Kind=1,Character=c,KeyFlags=4},new Input{Kind=1,Character=c,KeyFlags=6});
             Characters++;sinceBoundary++;typed++;
             // Keep individual SendInput events and all focus checks. Avoid rounding
             // every character delay up to one whole Windows scheduler tick.
-            if(separator||typed%YieldEvery(pace)==0||typed==value.Length)
-                await Task.Delay(separator?90:pace==Pace.Detailed?28:pace==Pace.Quick?3:6,stop);
+            // A surrogate pair is one character. Never pause inside it.
+            if(!char.IsHighSurrogate(c)&&(separator||typed%YieldEvery(pace)==0||typed==value.Length))
+                await Task.Delay(separator?90:pace==Pace.Detailed?28:pace==Pace.Quick?3:pace==Pace.Humanized?(addressInput?human!.AddressCharacterGap(value,typed):human!.CharacterGap(value,typed)):6,stop);
         }
         TypedAddress=field.Address&&Web(ctx);
         typedField=TypedAddress?field:null;

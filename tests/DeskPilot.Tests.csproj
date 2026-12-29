@@ -8,6 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <NuGetAudit>false</NuGetAudit>
+    <StartupObject>Checks</StartupObject>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../src/DeskPilot.csproj" /></ItemGroup>
 </Project>

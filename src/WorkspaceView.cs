@@ -9,7 +9,7 @@ internal sealed partial class Workspace
     const int Slim=236,Full=440,Card=520,Most=8;
     readonly ChoiceStrip provider=new("Model",0,"Terra · Med","Haiku · Med","Terra · Low","Haiku API"),
         inference=new("Inference",1,"Standard","Fast (more usage)"),
-        speed=new("Speed",1,"Quick","Balanced","Detailed"),
+        speed=new("Speed",3,"Quick","Balanced","Detailed","Humanized"),
         video=new("Live vision",0,"Hybrid","Sheet","Frames","Snapshots"),
         duration=new("Task time limit",2,"3 min","6 min","15 min","30 min");
     readonly FlightButton send=new("Send","send"),chatButton=new("Conversation","chat"),settings=new("Settings","tune"),
@@ -83,6 +83,7 @@ internal sealed partial class Workspace
             "Act on screen. No routine prompts.":"Look and explain only. No input.";
         hints.SetToolTip(inference,"Terra Medium only. Fast may use more of your Codex allowance. End session to change.");
         hints.SetToolTip(provider,"Terra Medium and Low use ChatGPT via Codex. Haiku Medium uses Claude Code. Haiku API uses ANTHROPIC_API_KEY. End session to change.");
+        hints.SetToolTip(speed,"Humanized uses curved pointer motion, variable typing, button holds, incremental scrolling and reading time. Other speeds preserve their original timing.");
         hints.SetToolTip(autoContext,"Use the window in front before you click the bar. Images may be sent to the selected model when needed.");
         autoContext.CheckedChanged+=(_,_)=>{TrackFocus(autoContext.Checked);contextInfo.Text=autoContext.Checked?
             "The model can see the active window for your request.":"Select a window manually for new tasks.";};

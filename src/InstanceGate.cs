@@ -11,7 +11,7 @@ internal sealed class InstanceGate : IDisposable
     internal bool Primary {get;}
 
     internal static string Slot(string[] args)=>args.Contains("--evaluation")?"Evaluation":
-        "Workspace";
+        "Workspace.Humanized";
 
     internal InstanceGate(string slot){
         using var identity=WindowsIdentity.GetCurrent();

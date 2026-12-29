@@ -103,6 +103,7 @@ internal sealed class VisionSession(Provider mode):IDisposable
         var previousView=lastShared;
         lastShared=null;
         var desktop=new Desktop(ct,pace){HybridViews=mode.IsTerra()&&video==VideoMode.Hybrid};
+        var human=pace==Pace.Humanized?new HumanInput():null;
         using var telemetry=desktop.ReportTo(log);
         ShowTarget=0;
         if(!resume){
@@ -265,7 +266,8 @@ internal sealed class VisionSession(Provider mode):IDisposable
                             desktop.Metrics.Record("scroll",sent);
                             Receipt($"{executed} / scroll -5 ticks for paired reading / {clock.Elapsed.TotalSeconds:F2} s");
                             await InputPacing.Wheel(pace,Environment.TickCount64,null,ct);
-                            if(pace!=Pace.Detailed)await Task.Delay(95,ct);
+                            if(human!=null)await Task.Delay(human.AfterAction(wheel),ct);
+                            if(pace is not (Pace.Detailed or Pace.Humanized))await Task.Delay(95,ct);
                             desktop.Metrics.Record("wheel-ready",sent);
                             var second=await desktop.Look(active);
                             if(!Frame.Similar(frame.Jpeg,second.Jpeg,maxChanged:.008))priorViewport=frame;
@@ -363,7 +365,11 @@ internal sealed class VisionSession(Provider mode):IDisposable
                         if(decisions==1&&model.Tier!=null)log("Codex inference / "+model.Tier);
                         return result;
                     }
+                    Task? reading=human!=null&&frame!=null&&active?.App?.IsBrowser==true&&
+                        !duplicate&&!unchangedReview&&!sameAsPrevious&&review.Draft==null
+                        ?Task.Delay(human.ReadingMilliseconds(frame),ct):null;
                     var planning=Plan();
+                    if(reading!=null)await reading;
                     if(validation!=null){
                         await Task.WhenAll(planning,validation);
                         if(!previousView!.Matches(await validation))
@@ -539,9 +545,11 @@ internal sealed class VisionSession(Provider mode):IDisposable
                         long sentAt=Environment.TickCount64;
                         if(a.Op=="scroll"){
                             await InputPacing.Wheel(pace,sentAt,feed,ct);
+                            if(human!=null)await Task.Delay(human.AfterAction(a),ct);
                             desktop.Metrics.Record("wheel-ready",stamp);
                         }else{
                             await Task.Delay(InputPacing.Delay(a,pace,consecutive),ct);
+                            if(human!=null)await Task.Delay(human.AfterAction(a),ct);
                         }
                         if(!Desktop.InFront(operatorWindow)){
                             if(Cursor.Position==pointer&&Desktop.Successor(active,known,true) is {} next){

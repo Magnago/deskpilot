@@ -42,12 +42,12 @@ internal static class InputPacing
         if(a.Op=="key"&&string.Equals(a.Value,"ctrl+t",StringComparison.OrdinalIgnoreCase))return 290;
         if(pace==Pace.Detailed)return 245;
         if(consecutive)return 42;
-        if(a.Op=="type")return 45;
+        if(a.Op=="type")return pace==Pace.Humanized?0:45;
         if(a.Op=="key"&&!a.Boundary)return 55;
         return pace==Pace.Quick?65:90;
     }
     internal static int WheelMinimum(Pace pace)=>pace switch{
-        Pace.Quick=>75,Pace.Balanced=>95,_=>430
+        Pace.Quick=>75,Pace.Balanced=>95,Pace.Humanized=>160,_=>430
     };
     internal static async Task Wheel(Pace pace,long start,VideoFeed? feed,CancellationToken stop){
         await Task.Delay(WheelMinimum(pace),stop);
