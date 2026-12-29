@@ -232,15 +232,14 @@ internal sealed partial class Desktop
         if(a.Op=="move")return;
         if(hit!=null&&!SameControl(await hit,await Target(ctx,p)))throw new Reobserve("Control changed during approach.");
         FollowedLink=hit!=null&&(await hit).Link;
+        Check(ctx,p);
         switch(a.Op){
             case "scroll":
-                Guard(h);CheckPointer(p);
-                if(!ctx.Alive||!Hits(h,p))throw new Reobserve("Destination changed.");
                 if(human!=null){
                     await Task.Delay(human.BeforeScroll(),stop);
                     int amount=a.Amount!.Value;
                     for(int tick=0;tick<Math.Abs(amount);tick++){
-                        Guard(h);CheckPointer(p);
+                        Check(ctx,p);
                         Send(new Input{MouseFlags=0x800,Wheel=Math.Sign(amount)*120});
                         if(tick+1<Math.Abs(amount))await Task.Delay(human.WheelGap(),stop);
                     }
@@ -250,25 +249,26 @@ internal sealed partial class Desktop
                 var end=Locate(reference,a.X2!.Value,a.Y2!.Value);
                 if(!Hits(h,end))throw new Reobserve("Drag end outside window.");
                 await Target(ctx,end);
+                if(human!=null){await Task.Delay(human.BeforeClick(),stop);Check(ctx,p);}
                 Guard(h);CheckPointer(p);
                 Send(new Input{MouseFlags=2});
-                try{await Move(h,end,true);}finally{Send(new Input{MouseFlags=4});}
+                try{
+                    // Grip before moving and settle before letting go.
+                    if(human!=null)await Task.Delay(human.Grip(),stop);
+                    await Move(h,end,true);
+                    if(human!=null){await Task.Delay(human.Grip(),stop);Guard(h,true);CheckPointer(end);}
+                }finally{Send(new Input{MouseFlags=4});}
                 break;
             case "rightClick":
-                if(human!=null)await Task.Delay(human.BeforeClick(),stop);
-                Guard(h);CheckPointer(p);
-                if(!ctx.Alive||!Hits(h,p))throw new Reobserve("Destination changed.");
-                Send(new Input{MouseFlags=8});
-                try{if(human!=null)await Task.Delay(human.ButtonHold(),stop);}
-                finally{Send(new Input{MouseFlags=16});}
+                await Press(ctx,p,8,16);
                 Metrics.Clicked();break;
             default:
                 bool twice=a.Op=="doubleClick";
-                await Click(h,p,twice);
+                await Click(ctx,p,twice);
                 if(twice){
                     await Task.Delay(human?.DoubleClickGap()??62,stop);Guard(h);CheckPointer(p);
                     if(!ctx.Alive||!Hits(h,p))throw new Reobserve("Second click cancelled.");
-                    await Click(h,p,twice,second:true);
+                    await Click(ctx,p,twice,second:true);
                 }
                 break;
         }
@@ -432,17 +432,27 @@ internal sealed partial class Desktop
                 rebound=!separator;separator=false;
                 field=next;Ready();
             }
+            int gap=0;
             if(c is '\n' or '\t'){
-                if(human!=null){await Task.Delay(human.CharacterGap(value,typed),stop);Ready();}
                 separator=true;
                 await Chord(h,[c=='\n'?(ushort)13:(ushort)9]);
+            }else if(human!=null&&!char.IsSurrogate(c)){
+                gap=addressInput?human.AddressCharacterGap(value,typed+1):human.CharacterGap(value,typed+1);
+                int hold=human.CharacterHold(gap);
+                gap-=hold;
+                Send(new Input{Kind=1,Character=c,KeyFlags=4});
+                try{await Task.Delay(hold,stop);}
+                finally{Send(new Input{Kind=1,Character=c,KeyFlags=6});}
             }else Send(new Input{Kind=1,Character=c,KeyFlags=4},new Input{Kind=1,Character=c,KeyFlags=6});
             Characters++;sinceBoundary++;typed++;
             // Keep individual SendInput events and all focus checks. Avoid rounding
             // every character delay up to one whole Windows scheduler tick.
-            // A surrogate pair is one character. Never pause inside it.
-            if(!char.IsHighSurrogate(c)&&(separator||typed%YieldEvery(pace)==0||typed==value.Length))
-                await Task.Delay(separator?90:pace==Pace.Detailed?28:pace==Pace.Quick?3:pace==Pace.Humanized?(addressInput?human!.AddressCharacterGap(value,typed):human!.CharacterGap(value,typed)):6,stop);
+            if(human!=null){
+                // A surrogate pair is one character. Never pause inside it.
+                if(gap==0&&!char.IsHighSurrogate(c))gap=human.CharacterGap(value,typed);
+                if(gap>0)await Task.Delay(gap,stop);
+            }else if(separator||typed%YieldEvery(pace)==0||typed==value.Length)
+                await Task.Delay(separator?90:pace==Pace.Detailed?28:pace==Pace.Quick?3:6,stop);
         }
         TypedAddress=field.Address&&Web(ctx);
         typedField=TypedAddress?field:null;

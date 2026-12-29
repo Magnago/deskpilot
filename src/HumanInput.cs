@@ -86,6 +86,9 @@ internal sealed class HumanInput
     internal int DoubleClickHold()=>Between(45,90);
     internal int DoubleClickGap()=>Between(70,140);
     internal int KeyHold()=>Between(38,128);
+    // A key is released before the next one starts, whatever the typing speed.
+    internal int CharacterHold(int gap)=>Math.Min(Between(24,82),gap*2/3);
+    internal int Grip()=>Between(70,190);
     internal int BeforeClick()=>Between(45,210);
     internal int BeforeScroll()=>Between(120,620);
     internal int WheelGap()=>(int)Math.Clamp(Normal(115,48),45,310);

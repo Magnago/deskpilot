@@ -117,6 +117,35 @@ internal sealed class InputTrial:Form
                 await Task.Delay(100);
             }
             Check(doubles==3,$"Windows recognises each double click ({doubles} of 3)");
+            Progress("drag");
+            await Task.Delay(SystemInformation.DoubleClickTime+100);
+            field.Select(0,0);events.Clear();
+            field.FreezeCaret();
+            var dragFrame=await desktop.Look(context);
+            await desktop.Pointer(context,dragFrame,new VisualAction("drag",X:60,Y:field.Height/3,X2:200,Y2:field.Height*2/3));
+            await Task.Delay(100);
+            Check(field.SelectionLength>20,$"drag selects text ({field.SelectionLength} characters)");
+            Check(events.Count(x=>(x.Mouse&2)!=0)==1&&events.Count(x=>(x.Mouse&4)!=0)==1,"drag has one press and one release");
+            Progress("right click");
+            events.Clear();field.ContextMenuStrip=new();
+            int menus=0;
+            field.ContextMenuStrip.Opening+=(_,e)=>{menus++;e.Cancel=true;};
+            field.Select(0,0);field.FreezeCaret();
+            var rightFrame=await desktop.Look(context);
+            await desktop.Pointer(context,rightFrame,new VisualAction("rightClick",X:field.Width/2,Y:field.Height/2));
+            await Task.Delay(100);
+            Check(menus==1,"right click opens one menu");
+            Progress("interruption");
+            field.FreezeCaret();
+            var bumpFrame=await desktop.Look(context);
+            events.Clear();
+            Cursor.Position=new(Math.Max(0,click.X-450),Math.Max(0,click.Y-180));
+            var bumped=desktop.Pointer(context,bumpFrame,new VisualAction("click",X:field.Width/2,Y:field.Height/2));
+            await Task.Delay(200);
+            Cursor.Position=new(Cursor.Position.X+90,Cursor.Position.Y+60);
+            bool refused=false;
+            try{await bumped;}catch(InteractionChangedException){refused=true;}
+            Check(refused&&!events.Any(x=>x.Mouse!=0),"a moved mouse stops the click before any press");
             field.Clear();field.Focus();events.Clear();
             Progress("type");
             await desktop.Keyboard(context,new VisualAction("type",typed),null);
@@ -125,6 +154,30 @@ internal sealed class InputTrial:Form
             double[] gaps=[..chars.Zip(chars.Skip(1),(a,b)=>Stopwatch.GetElapsedTime(a,b).TotalMilliseconds)];
             Check(chars.Length==typed.Length&&gaps.Min()>20&&gaps.Select(x=>Math.Round(x)).Distinct().Count()>10,
                 $"real typing is varied between characters ({chars.Length} keys, {gaps.Min():F0}-{gaps.Max():F0} ms, {gaps.Average():F0} mean)");
+            long[] releases=[..events.Where(x=>x.Character!=0&&x.Flags==6).Select(x=>x.Ms)];
+            double[] holds=[..chars.Zip(releases,(a,b)=>Stopwatch.GetElapsedTime(a,b).TotalMilliseconds)];
+            Check(releases.Length==chars.Length&&holds.Min()>=15&&chars.Skip(1).Zip(releases,(next,up)=>next>=up).All(x=>x),
+                $"typed keys are held and released in order ({holds.Min():F0}-{holds.Max():F0} ms)");
+            Progress("symbols and lines");
+            field.Clear();events.Clear();
+            string mixed="Olá 😀!\nLine 2";
+            await desktop.Keyboard(context,new VisualAction("type",mixed),null);
+            Check(field.Text.ReplaceLineEndings("\n")==mixed,"accents, emoji and new lines arrive intact");
+            Progress("cancel");
+            field.Clear();events.Clear();
+            using(var cancel=new CancellationTokenSource()){
+                var interrupted=new Desktop(cancel.Token,Pace.Humanized);
+                var typing=interrupted.Keyboard(context,new VisualAction("type",filler),null);
+                while(events.Count<8&&!typing.IsCompleted)await Task.Delay(5);
+                cancel.Cancel();
+                bool cancelled=false;
+                try{await typing;}catch(OperationCanceledException){cancelled=true;}
+                int sent=events.Count;
+                await Task.Delay(300);
+                Check(cancelled&&events.Count==sent&&events.Count(x=>x.Flags==4)==events.Count(x=>x.Flags==6),"cancelling stops typing at once with no key left down");
+            }
+            field.Text=typed;field.Focus();
+            await Task.Delay(100);
             Progress("shortcut");
             await desktop.Keyboard(context,new VisualAction("key","ctrl+a"),null);
             await Task.Delay(100);

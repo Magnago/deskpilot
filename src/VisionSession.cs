@@ -369,7 +369,8 @@ internal sealed class VisionSession(Provider mode):IDisposable
                         !duplicate&&!unchangedReview&&!sameAsPrevious&&review.Draft==null
                         ?Task.Delay(human.ReadingMilliseconds(frame),ct):null;
                     var planning=Plan();
-                    if(reading!=null)await reading;
+                    // Never leave the plan running unobserved if the pause is cancelled.
+                    if(reading!=null)await Task.WhenAll(planning,reading);
                     if(validation!=null){
                         await Task.WhenAll(planning,validation);
                         if(!previousView!.Matches(await validation))

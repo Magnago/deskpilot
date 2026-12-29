@@ -106,7 +106,7 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace)
             }
             expected=step;
             Cursor.Position=expected;
-            await Task.Delay(human?.MotionTick(fraction)??12,token).ConfigureAwait(false);
+            await Task.Delay(human?.MotionTick(fraction)??12,token);
             // A display refresh may report a stale position briefly. Never click until it settles.
             if (Cursor.Position!=expected) {
                 for(int i=0;i<8&&Cursor.Position!=expected;i++){
@@ -125,14 +125,24 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace)
         int distance=Math.Max(Math.Abs(current.X-expected.X),Math.Abs(current.Y-expected.Y));
         if(distance>2) throw new InteractionChangedException($"The pointer moved {distance} px outside the planned path ({expected.X},{expected.Y} to {current.X},{current.Y}).");
     }
-    async Task Click(nint h,Point? point=null,bool twice=false,bool second=false)
+    // Every pause before a press is followed by the full set of target checks.
+    async Task Press(WindowContext ctx,Point p,uint down,uint up,bool twice=false,bool second=false)
     {
-        if(human!=null&&!second)await Task.Delay(human.BeforeClick(),stop);
-        Guard(h);
-        if(point is {} p){CheckPointer(p);if(!Hits(h,p))throw new Reobserve("Destination changed.");}
-        Send(new Input{MouseFlags=2});
-        try{if(human!=null)await Task.Delay(twice?human.DoubleClickHold():human.ButtonHold(),stop);}
-        finally{Send(new Input{MouseFlags=4});}
+        if(human==null){Send(new Input{MouseFlags=down},new Input{MouseFlags=up});return;}
+        if(!second)await Task.Delay(human.BeforeClick(),stop);
+        Check(ctx,p);
+        Send(new Input{MouseFlags=down});
+        try{await Task.Delay(twice?human.DoubleClickHold():human.ButtonHold(),stop);}
+        finally{Send(new Input{MouseFlags=up});}
+    }
+    void Check(WindowContext ctx,Point p)
+    {
+        Guard(ctx.Window);CheckPointer(p);
+        if(!ctx.Alive||!Hits(ctx.Window,p))throw new Reobserve("Destination changed.");
+    }
+    async Task Click(WindowContext ctx,Point p,bool twice=false,bool second=false)
+    {
+        await Press(ctx,p,2,4,twice,second);
         Clicks++;
         Metrics.Clicked();
     }

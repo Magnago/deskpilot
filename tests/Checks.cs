@@ -316,6 +316,7 @@ static class Checks
         Check(humanA.Pointer(origin,origin).Milliseconds==0,"stationary pointer has no travel delay");
         int[] gaps=[..Enumerable.Range(1,250).Select(i=>humanA.CharacterGap(new string('a',251),i))];
         Check(gaps.All(g=>g>=35)&&gaps.Distinct().Count()>40&&gaps.Average()>65,"typing has varied per-character cadence");
+        Check(Enumerable.Range(0,500).Select(_=>(Gap:humanA.CharacterGap("aa",1),0)).All(x=>humanA.CharacterHold(x.Gap) is var hold&&hold>=20&&hold<x.Gap),"keys are held and released before the next one");
         Check(humanA.ButtonHold()>=48&&humanA.DoubleClickGap()>62,"mouse buttons have human holds and double-click gaps");
         Check(Enumerable.Range(0,80).Select(_=>humanA.WheelGap()).Distinct().Count()>20,"wheel ticks are individually timed");
         Check(humanA.ReadingMilliseconds(image)>=900,"reading interval is bounded below");
