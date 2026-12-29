@@ -30,7 +30,8 @@ internal sealed class InputTrial:Form
         while(!done.IsCancellationRequested){
             var now=Cursor.Position;
             if(motion.Count==0||motion[^1].Position!=now)motion.Add((Stopwatch.GetTimestamp(),now));
-            Thread.Sleep(1);
+            // Sleep(1) can last 15 ms on Windows, so spin instead.
+            Thread.SpinWait(200);
         }
     });
     void Progress(string step)=>Console.WriteLine("INPUT STEP  "+step);
