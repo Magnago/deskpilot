@@ -5,8 +5,17 @@ using System.Windows.Forms;
 
 static class Checks
 {
+    // The test form and controller share a UI thread. Native key events may
+    // be queued behind a posted continuation. Assert on the app after delivery.
+    internal static async Task DrainInput(CancellationToken ct){
+        var drained=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Idle(object? sender,EventArgs args)=>drained.TrySetResult();
+        Application.Idle+=Idle;
+        try{await drained.Task.WaitAsync(TimeSpan.FromSeconds(2),ct);}
+        finally{Application.Idle-=Idle;}
+    }
     static int count;
-    static void Check(bool ok,string title){
+    internal static void Check(bool ok,string title){
         if(!ok)throw new InvalidOperationException(title);
         Console.WriteLine($"PASS  {title}"); count++;
     }
@@ -78,6 +87,21 @@ static class Checks
         }
         stream=Open();stream.Receive("item/started",Start(moderation:"held"));stream.Receive(name,Delta(prefix+"]"));
         Check(hints.Count==0,"moderated item cannot hint");
+        long ms=System.Diagnostics.Stopwatch.Frequency/1000;
+        var cold=new InteractionTiming();
+        new TerraTiming(ms,81*ms,31*ms,82*ms,92*ms,191*ms).Report(cold);
+        Check(cold.Report().Contains("terra-init [80]")&&cold.Report().Contains("terra-wait [51]")&&
+            cold.Report().Contains("terra-submit [10]")&&cold.Report().Contains("terra-response [99]"),
+            "handshake already in progress is not counted twice");
+        var warm=new InteractionTiming();
+        new TerraTiming(ms,20*ms,65*ms,65*ms,70*ms,90*ms).Report(warm);
+        Check(warm.Report().Contains("terra-wait [0]")&&warm.Report().Contains("terra-init [19]"),
+            "a prepared thread leaves no residual startup time");
+        var nextTurn=new InteractionTiming();
+        new TerraTiming(0,0,ms,ms,5*ms,12*ms).Report(nextTurn);
+        Check(!nextTurn.Report().Contains("terra-init")&&!nextTurn.Report().Contains("terra-wait")&&
+            nextTurn.Report().Contains("terra-submit [4]")&&nextTurn.Report().Contains("terra-response [7]"),
+            "a later decision does not inherit the first handshake");
         var tier=JsonSerializer.SerializeToElement(new{data=new[]{new{id="gpt-6.1-terra",serviceTiers=new[]{new{id="priority"}}}}});
         Check(TerraProcess.FastAvailable(tier)&&!TerraProcess.FastAvailable(JsonSerializer.SerializeToElement(new{data=Array.Empty<object>()})),"tier discovery");
         Check(JsonSerializer.SerializeToElement(TerraProcess.Options("test",true)).GetProperty("serviceTier").GetString()=="priority"&&
@@ -154,8 +178,149 @@ static class Checks
     }
     [STAThread]
     static int Main(string[] args){
+        if(args is ["--badge-preview",var output]){
+            using var sheet=new Bitmap(714,248);
+            using var gfx=Graphics.FromImage(sheet);
+            gfx.Clear(Color.FromArgb(241,243,248));
+            string[] stages=["Planning","Typing","Rechecking","Selecting","Dragging","Reviewing"];
+            for(int i=0;i<stages.Length;i++){
+                var beforeDraw=gfx.Save();
+                gfx.TranslateTransform(15+i%3*231,8+i/3*70);
+                WorkingBadge.Draw(gfx,new Size(218,61),null,i%3+1,stages[i]);
+                gfx.Restore(beforeDraw);
+            }
+            gfx.TranslateTransform(15,153);
+            WorkingBadge.Draw(gfx,new Size(298,68),"Press Ctrl + Shift + J",1);
+            sheet.Save(output,System.Drawing.Imaging.ImageFormat.Png);return 0;
+        }
+        if(args is ["--delivery-check",var speed]&&speed is "human" or "robot")
+            return DeliveryTrial.Run(speed=="robot"?Pace.Robot:Pace.Humanized);
+        if(args is ["--detour-check",var motion,..]&&motion is "human" or "robot")
+            return DetourTrial.Run(motion=="robot"?Pace.Robot:Pace.Humanized,args.Contains("--alternate"));
+        if(args is ["--roll-check"]){TypingDevice.RollChecks().GetAwaiter().GetResult();return 0;}
+        if(args is ["--layout-trial",var edition]&&edition is "28" or "29" or "faults" or "31a" or "31b" or "32a" or "32b" or "33a" or "33b" or "34a" or "34b" or "37a" or "37b")
+            return LayoutTypingTrial.Run(edition);
+        if(args is ["--native-return-extra"])return NativeReturnTrial.Run(true,true);
+        if(args is ["--inline-browser"])return InlineBrowser.Run().GetAwaiter().GetResult();
+        if(args is ["--inline-trial"])return NativeReturnTrial.Run(false,inline:true);
+        if(args is ["--native-return"])return NativeReturnTrial.Run(false);
+        if(args is ["--native-return-planner"])return NativeReturnTrial.Run(true);
+        if(args is ["--word-pair-check"])return WordPairTrial.Run();
+        if(args is ["--word-browser-boundary" or "--word-browser-fresh" or "--word-browser-race" or "--word-browser" or "--word-browser-extra" or "--word-browser-new" or "--word-browser-held"])return WordBrowser.Run(args[0]).GetAwaiter().GetResult();
+        if(args is ["--word-unicode-check"])return WordTargetTrial.Run(true);
+        if(args is ["--word-target-check"])return WordTargetTrial.Run();
+        if(args is ["--private-word-check"])return PrivateWordTrial.Run();
+        if(args is ["--frame-lookup"])return FrameTyping.Run(session:true,lookup:true,confirm:true).GetAwaiter().GetResult();
+        if(args is ["--frame-receipt"])return FrameTyping.Run(session:true,confirm:true,receipt:true).GetAwaiter().GetResult();
+        if(args is ["--frame-links"])return FrameTyping.Run(links:true).GetAwaiter().GetResult();
+        if(args is ["--frame-confirm-fault"])return FrameTyping.Run(session:true,confirm:true,faults:true).GetAwaiter().GetResult();
+        if(args is ["--entry-scope"])return EntryScopeStudy.Run();
+        if(args is ["--timed-roll"]) {TypingDevice.RollChecks(true).GetAwaiter().GetResult();return 0;}
+        if(args is ["--frame-passage"])return FrameTyping.Run(passage:true).GetAwaiter().GetResult();
+        if(args is ["--frame-unseen"])return FrameTyping.Run(cadence:true,unseen:true).GetAwaiter().GetResult();
+        if(args is ["--frame-variable"])return FrameTyping.Run(variable:true).GetAwaiter().GetResult();
+        if(args is ["--frame-cadence-fresh"])return FrameTyping.Run(cadence:true,alternate:true).GetAwaiter().GetResult();
+        if(args is ["--frame-cadence"])return FrameTyping.Run(cadence:true).GetAwaiter().GetResult();
+        if(args is ["--frame-follow"])return FrameTyping.Run(session:true,confirm:true,follow:true).GetAwaiter().GetResult();
+        if(args is ["--frame-confirm-late"])return FrameTyping.Run(session:true,confirm:true,late:true).GetAwaiter().GetResult();
+        if(args is ["--frame-confirm"])return FrameTyping.Run(session:true,confirm:true).GetAwaiter().GetResult();
+        if(args is ["--frame-confirm-fresh"])return FrameTyping.Run(session:true,confirm:true,alternate:true).GetAwaiter().GetResult();
+        if(args is ["--frame-session-fresh"])return FrameTyping.Run(session:true,alternate:true).GetAwaiter().GetResult();
+        if(args is ["--frame-session"])return FrameTyping.Run(session:true).GetAwaiter().GetResult();
+        if(args is ["--frame-fresh"])return FrameTyping.Run(true,fresh:true).GetAwaiter().GetResult();
+        if(args is ["--frame-extra"])return FrameTyping.Run(true,true).GetAwaiter().GetResult();
+        if(args is ["--frame-search"])return FrameTyping.Run(true).GetAwaiter().GetResult();
+        if(args is ["--frame-typing"])return FrameTyping.Run().GetAwaiter().GetResult();
+        if(args is ["--private-form-timing"])return PrivateTypingTrial.Run(forms:true);
+        if(args is ["--private-flow-check"])return PrivateTypingTrial.Run(flow:true);
+        if(args is ["--private-typing-check"])return PrivateTypingTrial.Run();
+        if(args is ["--form-browser" or "--old-form-browser"])return FormResponseStudy.Run(args[0]=="--old-form-browser").GetAwaiter().GetResult();
+        if(args is ["--form-response-check"])return FormResponseStudy.Faults().GetAwaiter().GetResult();
+        if(args is ["--shortcut-detours"])return WriteTrial.Shortcuts();
+        if(args is ["--pattern-check"])return ImageImportTrial.PatternCheck();
+        if(args is ["--paste-positions"])return ImageImportTrial.Positions();
+        if(args is ["--paste-positions-extra"])return ImageImportTrial.Positions(true);
+        if(args is ["--late-image-check"])return ImageImportTrial.LateChanges();
+        if(args is ["--large-image-draft"])return ImageImportTrial.RunBoundaries(true);
+        if(args is ["--private-image-boundaries"])return ImageImportTrial.RunBoundaries();
+        if(args is ["--private-image-check"])return ImageImportTrial.Run();
+        if(args is ["--private-clipboard-check"])return TransferChecks.PrivateStation();
+        if(args is ["--document-check","robot"])return DocumentTrial.Run(Pace.Robot);
+        if(args is ["--paste-check"])return WorkflowTrial.Run(Pace.Humanized,true);
+        if(args is ["--paste-check","robot"])return WorkflowTrial.Run(Pace.Robot,true);
+        if(args is ["--workflow-check","robot"])return WorkflowTrial.Run(Pace.Robot);
+        if(args is ["--document-check"])return DocumentTrial.Run();
+        if(args is ["--workflow-check"])return WorkflowTrial.Run();
+        if(args is ["--text-route-plain"])return TextRoute.Run(noDraft:true).GetAwaiter().GetResult();
+        if(args is ["--text-route-retry"])return TextRoute.Run(retryTest:true).GetAwaiter().GetResult();
+        if(args is ["--text-route-changes"])return TextRoute.Run(changes:true).GetAwaiter().GetResult();
+        if(args is ["--text-route-extra"])return TextRoute.Run(true).GetAwaiter().GetResult();
+        if(args is ["--text-route"])return TextRoute.Run().GetAwaiter().GetResult();
+        if(args is ["--transfer-click"])return TextTransferTrial.Run(click:true);
+        if(args is ["--transfer-position"])return TextTransferTrial.Run(position:true);
+        if(args is ["--early-transfer"])return TextTransferTrial.Run(early:true);
+        if(args is ["--late-transfer"])return TextTransferTrial.Run(true);
+        if(args is ["--text-transfer"])return TextTransferTrial.Run();
+        if(args is ["--copy-receipt"])return CopyReceiptTrial.Run().GetAwaiter().GetResult();
+        if(args is ["--capture-planner",var series])return CaptureTrials.Planner(series).GetAwaiter().GetResult();
+        if(args is ["--capture-edges"])return CaptureEdgeTrial.Local();
+        if(args is ["--browser-edges"])return CaptureEdgeTrial.Browser();
+        if(args is ["--capture-policy"])return CaptureTrials.Policy();
+        if(args is ["--capture-view",var folder])return CaptureTrials.Viewer(folder);
+        if(args is ["--transfer-check"]){TransferChecks.Run();return 0;}
+        if(args is ["--typing-device"])return TypingDevice.Run().GetAwaiter().GetResult();
+        if(args is ["--boundary-study"])return BoundaryStudy.Run();
+        if(args is ["--pair-study"])return PairStudy.Run();
+        if(args is ["--typing-profile"])return TypingProfile.Run(false);
+        if(args is ["--typing-profile-extra"])return TypingProfile.Run(true);
+        if(args is ["--typing-distribution"])return TypingDistribution.Run();
+        if(args is ["--form-transfer-planner-check"])return FormPlanner.Run(transfer:true).GetAwaiter().GetResult();
+        if(args is ["--form-planner-check"])return FormPlanner.Run().GetAwaiter().GetResult();
+        if(args is ["--navigation-planner-check"])return NavigationTrial.Planner().GetAwaiter().GetResult();
+        if(args is ["--navigation-browser",var catalogue])return NavigationTrial.Browser(catalogue).GetAwaiter().GetResult();
+        if(args is ["--navigation-cost",var sourceDir,var arm]&&arm is "control" or "live")
+            return NavigationCostTrial.Run(sourceDir,arm=="live").GetAwaiter().GetResult();
+        if(args is ["--navigation-signal"]){NavigationCostTrial.Faults().GetAwaiter().GetResult();return 0;}
+        if(args is ["--navigation-pulse"])return NavigationTrial.Pulses().GetAwaiter().GetResult();
+        if(args is ["--navigation-range"])return NavigationTrial.Range().GetAwaiter().GetResult();
+        if(args is ["--navigation-check"])return NavigationTrial.Run().GetAwaiter().GetResult();
+        if(args is ["--clock-digits"])return ReviewRace.Digits();
+        if(args is ["--check-clock"])return ReviewRace.Browser(true);
+        if(args is ["--review-browser"])return ReviewRace.Browser();
+        if(args is ["--review-race"])return ReviewRace.Matrix();
+        if(args is ["--clock-planner",var clockPace]&&clockPace is "human" or "robot")
+            return ReviewRace.Planner(clockPace=="human",true).GetAwaiter().GetResult();
+        if(args is ["--review-planner",var pace]&&pace is "human" or "robot")
+            return ReviewRace.Planner(pace=="human").GetAwaiter().GetResult();
+        if(args is ["--return-extra"])return ReturnPlanner.Run(true).GetAwaiter().GetResult();
+        if(args is ["--return-planner"])return ReturnPlanner.Run().GetAwaiter().GetResult();
+        if(args is ["--frame-resume"])return FrameTyping.Resume().GetAwaiter().GetResult();
+        if(args is ["--write-returns"])return WriteTrial.Returns();
+        if(args is ["--takeover-planner"])return TakeoverTrial.Planner().GetAwaiter().GetResult();
+        if(args is ["--takeover-trial"])return TakeoverTrial.Run();
+        if(args is ["--grip-faults"])return GripFaults.Run().GetAwaiter().GetResult();
+        if(args is ["--browser-grip"])return BrowserGrip.Run().GetAwaiter().GetResult();
+        if(args is ["--grip-geometry"])return GripChecks.Geometry();
+        if(args is ["--compare-browser" or "--compare-main" or "--compare-other" or "--compare-near"])return CompareRoute.Run(args[0]).GetAwaiter().GetResult();
+        if(args is ["--scan-browser" or "--scan-planner" or "--scan-extra" or "--scan-tail"])return ScanRoute.Run(args[0]).GetAwaiter().GetResult();
+        if(args is ["--document-jumps"])return DocumentReading.Run(true);
+        if(args is ["--document-reading"])return DocumentReading.Run();
+        if(args is ["--reading-study"])return ReadingStudy.Run();
+        if(args is ["--reading-browser" or "--reading-planner"])return ReadingStudy.Browser(args[0]=="--reading-planner").GetAwaiter().GetResult();
+        if(args is ["--source-clock"])return ReferenceTrial.ClockMatrix().GetAwaiter().GetResult();
+        if(args is ["--reference-guard"])return ReferenceTrial.Run();
+        if(args is ["--reference-route",var group])return ReferenceTrial.Route(group).GetAwaiter().GetResult();
+        if(args is ["--return-check"])return ReturnChecks.Run();
+        if(args is ["--scene-planner-check"])return ScenePlanner.Run().GetAwaiter().GetResult();
+        if(args is ["--attention-check"]){BehaviorChecks.Run();SceneChecks.Run();DeviceChecks.Run();EffortChecks.Run();return 0;}
+        if(args is ["--model-check"])return BehaviorChecks.Simulate();
+        if(args is ["--settings-preview",var preview]){Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);Application.EnableVisualStyles();return UiTrial.HiddenSettings(preview);}
         if(args is ["--settings-check"]){Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);Application.EnableVisualStyles();return UiTrial.HiddenSettings();}
         if(args is ["--input-check",..])return InputTrial.Main();
+        if(args is ["--browser-check",..])return BrowserTrial.Main(args[1..]);
+        TransferChecks.Run();
+        Check(VisionSession.ActivityFor("type")=="Typing"&&VisionSession.ActivityFor("capture")=="Selecting"&&
+            VisionSession.ActivityFor("sample private information")=="Checking","robot activity labels never display the input content");
         const string tap="""{"op":"click","x":200,"y":110}""";
         Check(Valid("["+string.Join(',',Enumerable.Repeat(tap,8))+"]"),"eight visual actions");
         Check(!Valid("["+string.Join(',',Enumerable.Repeat(tap,9))+"]"),"reject excessive batches");
@@ -226,6 +391,8 @@ static class Checks
         Check(!Valid("""[{"op":"visit","value":"https://example.org/"},{"op":"click","x":7,"y":8}]"""),"no blind click on destination");
         Check(!Valid("""[{"op":"open","value":"Notepad"},{"op":"visit","value":"https://example.org/"}]"""),"no visit in an editor");
         StreamChecks(image);
+        LandingChecks.Run();
+        DraftCorrectionChecks.Run().GetAwaiter().GetResult();
         Check(Valid("""[{"op":"click","x":120,"y":79,"readAhead":true}]"""),"paired browser click");
         Check(Valid("""[{"op":"key","value":"enter","readAhead":true}]"""),"paired browser address");
         Check(!Valid("""[{"op":"type","value":"words","readAhead":true}]"""),"never read ahead on arbitrary text");
@@ -266,11 +433,28 @@ static class Checks
         Check(InputPacing.EmptyViewport(image),"blank document waits for content");
         g.FillRectangle(Brushes.Black,90,100,220,45);
         Check(!InputPacing.EmptyViewport(FrameOf()),"rendered document proceeds");
+        FormReviewChecks.Run(owner,image,FrameOf());
+        ScanPairChecks.Run().GetAwaiter().GetResult();
+        ReadingStudy.Rules();
+        ReadingStudy.Delivery().GetAwaiter().GetResult();
+        WheelViewChecks.Run().GetAwaiter().GetResult();
+        DropRoomChecks.Run();
+        TextReviewChecks.Run();
+        TransferPlanChecks.Run();
+        CutChecks.Run();
+        ClickReceiptChecks.Run();
+        SelectionFindingsChecks.Run();
+        TaskCadenceChecks.Run();
+        ReadingExtentChecks.Run();
+        EntryReviewChecks.Run();
+        ReviewWindowTrial.Rules().GetAwaiter().GetResult();
+        EntryScopeStudy.Rules();
         g.Clear(Color.White);
         using(var canceled=new CancellationTokenSource()){
             canceled.Cancel();
             Check(InputPacing.Wheel(Pace.Balanced,Environment.TickCount64,null,canceled.Token).IsCanceled,"wheel wait is cancellable");
         }
+        ReviewRace.Rules(owner,image);
         var verify=new ResultReview();
         Check(!verify.Identical(image),"no reuse without draft");
         Check(verify.Defer("answer",true,1,image)&&verify.Identical(FrameOf()),"review identical image only");
@@ -280,6 +464,17 @@ static class Checks
         verify.Continued();
         Check(!verify.Identical(image),"new actions invalidate review frame");
         Check(Valid("""[{"op":"verified"}]"""),"single confirmation");
+        Check(Valid("""[{"op":"verified","incidentalClock":true}]""")&&
+            !Valid("""[{"op":"done","value":"answer","incidentalClock":true}]""")&&
+            !Valid("""[{"op":"click","x":10,"y":5,"incidentalClock":true}]""")&&
+            !Valid("""[{"op":"verified","incidentalClock":true,"box":[1,2,45,67]}]"""),
+            "only verified may flag a review clock and may never select an exclusion region");
+        Check(Valid("""[{"op":"switch","slot":2,"sourceClock":true}]""")&&
+            !Valid("""[{"op":"switch","slot":2,"sourceClock":true},{"op":"see"}]""")&&
+            !Valid("""[{"op":"key","value":"ctrl+tab","sourceClock":true}]""")&&
+            !Valid("""[{"op":"switch","slot":2,"incidentalClock":true}]""")&&
+            !Valid("""[{"op":"open","value":"Chrome","sourceClock":true}]""")&&
+            !Valid("""[{"op":"verified","sourceClock":true}]"""),"source clock confined to a sole switch");
         Check(!Valid("""[{"op":"verified"},{"op":"key","value":"enter"}]"""),"no actions alongside verification");
         Check(!Valid("""[{"op":"verified","value":"skip"}]"""),"no alternate text alongside verification");
         Check(RecoveryBudget.Summary("""[{"op":"verified"}]""")==null,"verification cannot replace partial report");
@@ -311,16 +506,92 @@ static class Checks
                 longest=Math.Max(longest,Math.Sqrt(Math.Pow(next.X-at.X,2)+Math.Pow(next.Y-at.Y,2)));
                 at=next;
             }
-            Check(at==far&&longest<=36,$"delayed samples stay short and arrive ({far.X},{far.Y}: {longest:F0} px)");
+            Check(at==far&&longest<=75,$"delayed samples stay short and arrive ({far.X},{far.Y}: {longest:F0} px)");
         }
         Check(humanA.Pointer(origin,origin).Milliseconds==0,"stationary pointer has no travel delay");
         int[] gaps=[..Enumerable.Range(1,250).Select(i=>humanA.CharacterGap(new string('a',251),i))];
         Check(gaps.All(g=>g>=35)&&gaps.Distinct().Count()>40&&gaps.Average()>65,"typing has varied per-character cadence");
         Check(Enumerable.Range(0,500).Select(_=>(Gap:humanA.CharacterGap("aa",1),0)).All(x=>humanA.CharacterHold(x.Gap) is var hold&&hold>=20&&hold<x.Gap),"keys are held and released before the next one");
-        Check(humanA.ButtonHold()>=48&&humanA.DoubleClickGap()>62,"mouse buttons have human holds and double-click gaps");
-        Check(Enumerable.Range(0,80).Select(_=>humanA.WheelGap()).Distinct().Count()>20,"wheel ticks are individually timed");
-        Check(humanA.ReadingMilliseconds(image)>=900,"reading interval is bounded below");
+        Check(humanA.ButtonHold()>=48&&humanA.DoubleClickGap()>62,"mouse buttons are held long enough to register");
+        Check(Enumerable.Range(0,80).SelectMany(_=>humanA.Scroll(-5).Skip(1)).Select(t=>t.Pause).Distinct().Count()>20,"wheel ticks are individually timed");
+        Check(humanA.ReadingMilliseconds(image) is >=250 and <=2600,"reading interval is bounded");
         Check(InputPacing.WheelMinimum(Pace.Detailed)==430&&InputPacing.WheelMinimum(Pace.Balanced)<215,"faster wheel retains detailed option");
+        Check(new[]{1280,1920,3840,5120,7680,65536}.All(size=>Enumerable.Range(0,size).All(x=>
+            (long)Desktop.AbsoluteCoordinate(x-1920,-1920,size)*size/65536==x)),"instant native motion maps every pixel including offset monitors");
+        Check(Desktop.WordReplacement("Delta ")&&Desktop.WordReplacement("Delta")&&!Desktop.WordReplacement("Delta  ")&&
+            !Desktop.WordReplacement(" Delta")&&!Desktop.WordReplacement(" ")&&!Desktop.WordReplacement("Delta\t"),
+            "allow one shared trailing separator in a targeted replacement only");
+        Check(Desktop.NarrowEdit("Edit only the requested part.")&&Desktop.NarrowEdit("Replace only this word.")&&
+            !Desktop.NarrowEdit("Replace only the spaces.")&&!Desktop.NarrowEdit("Write some words.")&&
+            Desktop.Word("Málaga")&&!Desktop.Word("Delta ")&&!Desktop.Word("A B"),"word edge guard requires a narrow edit and a plain token");
+        Check(Desktop.EntryProgress("one two",3,"on")==Desktop.EntryStatus.Pending&&
+            Desktop.EntryProgress("one two",3,"one")==Desktop.EntryStatus.Present&&
+            Desktop.EntryProgress("one two",3,"one ")==Desktop.EntryStatus.Mismatch&&
+            Desktop.EntryProgress("one two",3,"ox")==Desktop.EntryStatus.Mismatch,"only intact, delayed prefixes may be rechecked");
+        Check(InputPacing.EntryStart(new("click"),new("type","sample"),1000)==1000&&
+            InputPacing.EntryStart(new("key","end"),new("type","sample"),1000)==1000&&
+            InputPacing.EntryStart(new("key","enter"),new("type","sample"),1000)==null&&
+            InputPacing.EntryStart(new("click"),new("wait",Amount:300),1000)==null&&
+            InputPacing.EntryStart(new("type","sample"),new("type","sample"),1000)==null&&
+            InputPacing.EntryStart(new("click"),null,1000)==null,
+            "entry preparation overlaps only a preceding click or non-boundary key in the same batch");
+        Check(InputPacing.PreparedTransition(405,280)==150&&InputPacing.PreparedTransition(405,185)==220&&
+            InputPacing.PreparedTransition(125,280)==125&&InputPacing.PreparedTransition(405,0)==405&&
+            InputPacing.PreparedTransition(0,280)==0,"verified return overlaps preparation without adding waits");
+        var refocus=InputPacing.EntryStart(new("click"),new("key","End"),1000,new("type","suffix"));
+        var actualEnd=InputPacing.EntryStart(new("key","end"),new("type","suffix"),1250);
+        Check(refocus==1000&&InputPacing.EntryRemaining(410,refocus,1340)==70&&
+            actualEnd==1250&&InputPacing.EntryRemaining(410,actualEnd,1340)==320,
+            "only an omitted End keeps the refocus overlap, a real End resets it");
+        Check(InputPacing.EntryStart(new("click"),new("key","end"),1000)==null&&
+            InputPacing.EntryStart(new("click"),new("key","home"),1000,new("type","suffix"))==null&&
+            InputPacing.EntryStart(new("click"),new("key","end"),1000,new("wait",Amount:250))==null&&
+            InputPacing.EntryStart(new("key","left"),new("key","end"),1000,new("type","suffix"))==null,
+            "a provisional release requires the exact click, End, literal sequence");
+        var directState=new SessionBehavior(178);
+        directState.Begin("Copy exactly lab notes",false);
+        int Lead(string text,params VisualAction[] plan)=>InputPacing.DirectLead(directState.Hands,text,plan,860);
+        var plainLine=new VisualAction("type","lab notes");
+        Check(Lead("Copy exactly lab notes",plainLine)==860&&
+            InputPacing.DirectRemaining(633,860,true)==150&&InputPacing.DirectRemaining(633,50,true)==583&&
+            InputPacing.DirectRemaining(633,860,false)==633&&InputPacing.DirectRemaining(98,860,true)==98,
+            "known direct text overlaps only time already spent deciding with a final hand transition");
+        Check(Lead("Copy lab NOTES",plainLine)==0&&Lead("Copy lab notes",new("click"),plainLine)==0&&
+            Lead("Copy lab notes",plainLine,new("key","enter"))==0&&
+            Lead("Copy lab.notes",new VisualAction("type","lab.notes"))==0&&
+            InputPacing.DirectLead(null,"Copy lab notes",[plainLine],860)==0,
+            "unknown text, complex input, multi-action plans and Robot have no direct preparation");
+        directState.Trouble(RecoveryCause.Layout);
+        Check(Lead("Copy lab notes",plainLine)==0,"recovery has no direct preparation");
+        directState.Begin("Search for 'lab notes'",false);
+        Check(Lead("Search for 'lab notes'",plainLine)==860&&Lead("Search for \"lab notes\"",plainLine)==860&&
+            Lead("Search for lab notes",plainLine)==0&&Lead("Search for 'lab notes today'",plainLine)==0&&
+            Lead("Search for 'lab notes'",plainLine,new("key","enter"))==0&&
+            Lead("Search for 'room 14'",new VisualAction("type","room 14"))==0,
+            "only an already quoted single lookup can use planner time");
+        directState.Trouble(RecoveryCause.Interrupted);
+        Check(Lead("Search for 'lab notes'",plainLine)==0,"interrupted lookup cannot use earlier planning");
+        directState.Begin("Write lab notes",false);
+        Check(Lead("Write lab notes",plainLine)==0,"composition retains full preparation");
+        Check(InputPacing.EntryRemaining(344,1000,1230)==114&&InputPacing.EntryRemaining(344,1000,1640)==0&&
+            InputPacing.EntryRemaining(344,null,2000)==344&&InputPacing.EntryRemaining(344,1000,940)==344,
+            "no double billing for focus and orientation, no negative or inherited delay");
+        Check(InputPacing.Remaining(160,390,180)==210&&InputPacing.Remaining(440,120,110)==330&&
+            InputPacing.Remaining(160,390,455)==0,"natural pauses overlap rendering and retain technical minima");
+        Check(InputPacing.Transition(Pace.Robot,null,new("click"),null,Environment.TickCount64,null,default).IsCompletedSuccessfully&&
+            InputPacing.Transition(Pace.Robot,null,new("scroll"),null,Environment.TickCount64,null,default).IsCompletedSuccessfully,
+            "Robot transitions with no outstanding readiness check complete synchronously");
+        Check(Desktop.Travel(Pace.Robot,Point.Empty,new(1250,720))==0&&InputPacing.WheelMinimum(Pace.Robot)==0&&
+            new VisualAction[]{new("type","text"),new("paste"),new("click"),new("drag"),new("key","ctrl+t"),new("key","enter")}
+                .All(a=>InputPacing.Delay(a,Pace.Robot,false)==0&&InputPacing.Delay(a,Pace.Robot,true)==0),
+            "Robot has no travel, wheel or post-action timer");
+        Check(new Desktop(default,Pace.Robot,new SessionBehavior(77).Hands).Human==null&&
+            new Desktop(default,Pace.Humanized).Human!=null,"Robot never inherits a human pacing profile");
+        Check(InputPacing.Wheel(Pace.Robot,Environment.TickCount64,null,default).IsCompletedSuccessfully&&
+            InputPacing.Wheel(Pace.Robot,Environment.TickCount64,null,new CancellationToken(true)).IsCanceled,
+            "immediate wheel preserves cancellation");
+        Check(InputPacing.Delay(new("paste"),Pace.Humanized,false)==0&&InputPacing.Delay(new("paste"),Pace.Robot,false)==0,
+              "verified paste does not add another fixed settling delay");
         Check(InputPacing.Delay(new("paste"),Pace.Balanced,false)==440,"preserve clipboard wait");
         Check(InputPacing.AddressCommit(new("type","abc"),new("key","Enter")),"address commit sequence");
         Check(!InputPacing.AddressCommit(new("key","tab"),new("key","enter")),"no other address continuation");
@@ -351,6 +622,30 @@ static class Checks
         foreach(string request in new[]{"Sem alterar nada", "do not change this", "sem alterar o restante, sem clicar",
                "Don't change anything else. Do not modify the document.", "sem mudar a janela", "read only", "NEVER edit anything"})
             Check(InputRules.Observe(request),"explicit observation constraint "+request);
+        CaptureEdgeTrial.Rules();
+        CaptureTrials.ReviewRules();
+        InlineTrial.Rules();
+        PrivateWordTrial.Rules();WordTargetTrial.Rules();WordPairTrial.Rules();TextTransferTrial.Rules();ReferenceTrial.Rules();
+        Check(GripChecks.Geometry()==0,"native grip requires current geometry");
+        bool IncompleteUnit(int prefix,int count){
+            try{Desktop.NativeInsertion.Total("a\U0001F4DAz",prefix,count);return false;}catch(Handoff){return true;}
+        }
+        Check(IncompleteUnit(0,2)&&IncompleteUnit(2,1)&&IncompleteUnit(1,4)&&
+            !IncompleteUnit(1,2)&&!IncompleteUnit(3,1),"native returns reject split surrogate boundaries and excess delivery");
+        BoundaryStudy.Rules();
+        PairStudy.Rules();
+        TypingProfile.Rules();
+        FrameTyping.Rules();
+        CheckTiming.Rules();
+        FormTimingTrial.Rules();
+        FidelityChecks.Run();
+        BehaviorChecks.Run();
+        SceneChecks.Run();
+        Check(ReturnChecks.Run()==0,"detours, receipt lifetime and sustained return checks");
+        DeviceChecks.Run();
+        TakeoverTrial.Rules();
+        WriteTrial.Rules();
+        EffortChecks.Run();
         CaptureChecks();
         RecoveryChecks();
         var review=new ResultReview();

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeskPilot · Interaction study</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f5;color:#102f35;font:18px/1.5 "Segoe UI",sans-serif}
+main{width:min(900px,94%);margin:3vh auto}header,footer{display:flex;align-items:center;justify-content:space-between;gap:18px}
+header{border-bottom:1px solid #a3b9ba;padding:0 0 12px;font-size:14px;letter-spacing:2px;font-weight:650}
+h1{font-size:30px;line-height:1.2;margin:14px 0}p{margin:12px 0}
+section{background:#fff;border:1px solid #ccdada;border-radius:14px;padding:24px;margin-top:18px}
+button,input{font:inherit;border-radius:7px;border:1px solid #5a757a;padding:9px 20px}
+button{background:#006559;color:white;cursor:pointer;font-weight:600}button:hover{background:#003f36}
+button:focus-visible,input:focus-visible{outline:3px solid #d18713;outline-offset:3px}
+.secondary{background:#fff;color:#174549}.secondary:hover{background:#eef3f2}
+#cards{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}
+article,#sample,#list{background:#eef4f3;padding:14px;border-radius:6px}
+#list{height:164px;overflow:auto}#list div{padding:4px 10px;border-bottom:1px solid #c7d2d3}
+#sample{font-family:Consolas,monospace}#entry{display:block;margin:16px 0}#answer{width:100%;display:block;margin-top:6px}
+#status{font-size:16px;color:#81460b}#finish{margin-top:20px}small{font-size:15px;color:#426369}
+[hidden]{display:none!important}
+</style>
+<main>
+<header><span>DESKPILOT &nbsp; / &nbsp; INTERACTION LAB</span><span id="count">PILOT 01</span></header>
+<section id="intro">
+<h1>How do we use a computer?</h1>
+<p>Complete six short exercises using your mouse and keyboard. Use only the supplied sample information. Work at your usual pace and avoid pasting.</p>
+<p>While you work, this page measures task times, pointer travel, typing intervals, scrolling, corrections and success. The export contains summary numbers only. It excludes what you typed and your identity.</p>
+<p>Participation is voluntary. Close the page to stop and discard the session at any time. No participant data leaves this page unless you save and share your file. Timing patterns may still be distinctive.</p>
+<p><small>Use a desktop browser at 100% zoom. Keep the entire exercise in view.</small></p>
+<button id="start">I agree and want to begin</button>
+</section>
+<section id="exercise" hidden>
+<h1 id="title"></h1><p id="instruction"></p>
+<div id="cards" hidden></div>
+<div id="list" hidden tabindex="0"></div>
+<div id="sample" hidden></div>
+<label id="entry">Your answer<input id="answer" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="56"></label>
+<p id="status" role="status"></p>
+<footer><button class="secondary" id="skip">Skip task</button><button id="submit">Continue</button></footer>
+</section>
+<section id="finish" hidden><h1>Session complete</h1><p id="score"></p><button id="save">Save anonymous summary</button></section>
+</main>
+<script>
+'use strict';
+const by=id=>document.getElementById(id), show=(id,yes)=>by(id).hidden=!yes;
+const text=(id,value)=>by(id).textContent=value, now=()=>performance.now();
+const fixture=false; // Replaced only inside the study runner.
+const tasks=[
+ ['Pointing','Click the button marked Amber.','Amber'],
+ ['Copying','Enter the exact sample below and click Continue.','winter river and morning light'],
+ ['Comparison','Enter the name of the lightest item and click Continue.','Birch'],
+ ['Reading','Scroll through the sample log. Enter the code for Station 18 and click Continue.','452'],
+ ['Resuming an edit','Finish the sample after the pause. Check the existing text before continuing.','the blue notebook'],
+ ['New layout','Enter the name of the heaviest item and click Continue.','Cedar']
+];
+let index=-1,rows=[],stats,begin,lastMove,prevPoint,firstMove,firstAction,held,prevKey,pausedAt,paused=false,interrupted=false;
+function median(xs){if(!xs.length)return null;const a=xs.slice().sort((a,b)=>a-b),n=a.length;return Math.round((a[Math.floor((n-1)/2)]+a[Math.floor(n/2)])/2)}
+function active(){return index>=0&&index<tasks.length}
+function next(){
+  index++;show('intro',false);show('exercise',active());
+  if(!active()){
+    show('finish',true);text('count','END');text('score',rows.filter(r=>r.success).length+' of '+tasks.length+' completed correctly.');
+    return;
+  }
+  const [name,request,answer]=tasks[index];
+  text('title',name);text('instruction',request);text('status','');text('count','TASK '+(index+1)+' / '+tasks.length);
+  by('answer').value='';by('answer').disabled=false;by('submit').disabled=false;
+  show('entry',index!==0);show('submit',index!==0);
+  show('cards',[0,2,5].includes(index));show('sample',[1,4].includes(index));show('list',index===3);
+  by('cards').replaceChildren();
+  for(const item of index===0?['Indigo','Slate','Amber']:index===2?['Pine  26 g','Birch  12 g','Cedar  31 g']:['Cedar  45 g','Pine  15 g','Birch  32 g']){
+    const el=document.createElement(index===0?'button':'article');el.textContent=item;
+    if(index===0){el.id='pick'+by('cards').childElementCount;el.onclick=()=>finish(item===answer)}
+    by('cards').appendChild(el)
+  }
+  if(index===3){
+    by('list').replaceChildren();
+    for(let n=1;n<=24;n++){const row=document.createElement('div');row.textContent='Station '+n+'   /   code '+(200+14*n);by('list').appendChild(row)}
+    by('list').scrollTop=0;
+  }
+  text('sample',[1,4].includes(index)?answer:'');
+  by('exercise').insertBefore(by('entry'),index===5?by('cards'):by('status'));
+  stats={path:0,presses:0,holds:[],intervals:[],overlap:0,wheel:0,reversals:0,prevDir:0,corrections:0,clicks:0,resumeMs:null,blur:0,paste:0};
+  firstMove=lastMove=prevPoint=prevKey=firstAction=null;held=new Map();paused=interrupted=false;begin=now();
+}
+function finish(ok,skip=false){
+ if(!active()||paused&&!skip)return;
+ const s=stats;
+ rows.push({task:index+1,success:ok&&!skip,skipped:skip,elapsedMs:Math.round(now()-begin),
+    firstActionMs:firstAction===null?null:Math.round(firstAction-begin),moveMs:firstMove===null?null:Math.round(lastMove-firstMove),
+    pathPx:Math.round(s.path),clicks:s.clicks,letters:s.presses,holdMs:median(s.holds),intervalMs:median(s.intervals),
+    overlapFraction:s.presses?s.overlap/s.presses:null,wheelEvents:s.wheel,reversals:s.reversals,corrections:s.corrections,
+    resumeMs:s.resumeMs,focusLoss:s.blur,pastes:s.paste});
+ next()
+}
+by('start').onclick=next;
+by('submit').onclick=()=>finish(by('answer').value===tasks[index][2]&&(index!==4||interrupted));
+by('skip').onclick=()=>finish(false,true);
+by('answer').oninput=()=>{
+ if(!active()||index!==4||interrupted||by('answer').value.length<4)return;
+ interrupted=paused=true;by('answer').disabled=true;by('submit').disabled=true;
+ text('status','Short pause. Wait until the field is available again.');
+ setTimeout(()=>{if(index!==4)return;by('submit').disabled=false;paused=false;pausedAt=now();by('answer').disabled=false;text('status','Continue where you left off.')},1400)
+};
+const area=by('exercise');
+area.addEventListener('pointermove',e=>{
+ if(!active())return;lastMove=now();firstMove??=lastMove;
+ if(prevPoint)stats.path+=Math.hypot(e.clientX-prevPoint.x,e.clientY-prevPoint.y);
+ prevPoint={x:e.clientX,y:e.clientY}
+});
+area.addEventListener('pointerdown',()=>{if(active()){stats.clicks++;firstAction??=now()}});
+by('list').addEventListener('wheel',e=>{if(active()){firstAction??=now();let d=Math.sign(e.deltaY);stats.wheel++;if(d*stats.prevDir<0)stats.reversals++;stats.prevDir=d}},{passive:true});
+by('answer').addEventListener('paste',()=>{if(active())stats.paste++});
+by('answer').addEventListener('keydown',e=>{
+ if(!active()||e.repeat)return;
+ if(e.key==='Backspace'||e.key==='Delete')stats.corrections++;
+ if(e.key.length!==1||e.ctrlKey||e.altKey||e.metaKey)return;
+ const t=now();firstAction??=t;
+ if(index===4&&interrupted&&!paused&&stats.resumeMs===null)stats.resumeMs=Math.round(t-pausedAt);
+ if(prevKey!==null)stats.intervals.push(t-prevKey);prevKey=t;
+ if(held.size)stats.overlap++;held.set(e.code,t);stats.presses++;
+});
+window.addEventListener('keyup',e=>{if(active()&&held.has(e.code)){stats.holds.push(now()-held.get(e.code));held.delete(e.code)}});
+window.addEventListener('blur',()=>{if(active()){stats.blur++;held.clear()}});
+function result(){return {protocol:'DP-Lab-1',source:fixture?'agent':'participant',viewport:[innerWidth,innerHeight,devicePixelRatio],rows}}
+by('save').onclick=()=>{
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(result(),null,2)],{type:'application/json'}));a.download='study-'+crypto.randomUUID()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+};
+if(fixture){text('start','Begin exercise');text('intro','');by('intro').innerHTML='<h1>Automated trial</h1><button id="begin">Begin exercise</button>';by('begin').onclick=next}
+</script>
+</html>

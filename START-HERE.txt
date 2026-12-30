@@ -1,0 +1,171 @@
+DeskPilot 8.10.0 preview 99 | Academic robotics build for Windows x64
+
+Panel screenshots keep partially covered edge pixels at fractional scales.
+Inspect the selected boundaries before saving a preview.
+
+Settings > Human offers an optional target duration for each run.
+Choose a longer time limit separately. A target is an estimate.
+For an unknown length, try "Read the full report and summarize it".
+For a known length, try "Read this 6800-word report and summarize it".
+Timed comparisons budget for later views when scrolling. An explicit
+count of three to six options can increase that allowance.
+When Windows cannot measure the reading pane, the robot may stop early
+to inspect the page. Check that every required passage was visible.
+In browser comparisons, a return scroll can pass familiar views while
+the images still match in reverse order. Check changed entries again.
+Use Natural pace to disable timed reading. Robot ignores the target.
+
+Settings > Human > Simulate typos is optional and starts off.
+Use only for non-sensitive document drafts. Stop and inspect the text
+if interrupted. Robot mode never adds typing mistakes.
+
+For insertion, place the caret in a supported editable field and
+leave it focused. If the field changes, inspect the text before
+requesting another edit. Never repeat a partial entry blindly.
+
+For a single word change, specify which occurrence to replace when a
+word repeats. Leave the edited field focused until review finishes.
+Digits joined by nonbreaking or thin spaces count as one number.
+Inspect spacing first if the document uses unusual number formats.
+
+A screenshot and a short answer can be planned together. Allow time
+for the robot to check the view and the actual delivery before answering.
+
+For a tight screenshot, name the card or panel. Check all four edges
+in Screenshots. Uniform background may be trimmed by up to three
+pixels per side. Ask to include the margin to keep the proposed box.
+
+A plain screenshot goes to Chat > Screenshots during this session.
+Use Save PNG with a new name to keep a native-size copy. Unsaved
+previews expire at session end. Replace clipboard overwrites the
+existing clipboard item. Ask explicitly to copy or paste a screenshot
+for automatic transfer. Screen sharing with the selected model still
+applies.
+
+An isolated, labeled wall clock may be verified locally during a
+comparison between windows. A moving label, timer, changing value
+or unclear display can still require a fresh reading.
+
+For calculations across windows, use stable sources. If data changes
+while you are away, ask the robot to return and verify it. Check totals
+against the latest values before using them.
+
+Inspect both fields after any transfer warning. A stopped paste can
+already have changed the destination. Check formatting separately.
+
+If a copy or cut is unconfirmed, check both locations before continuing.
+A cut may already have changed the original. Never retry by assumption.
+
+Keep the intended text field focused. A double-click can lead straight
+to a verified replacement. If the app stops, inspect the current selection
+and the surrounding text before giving a new instruction.
+
+For word changes, focus the original editor and specify which occurrence.
+Try "Replace only the second occurrence of north with east."
+
+After an interruption, verify the field and caret. Resume can continue
+a confirmed prefix. Check uncertain transfers before a new request.
+
+When taking over, check partial input before using Resume. Esc stops
+the session. Treat an unconfirmed release as a reason to stop testing.
+
+Settings > Mode defaults to Human. Robot removes simulated pauses. Both
+modes verify input. Use the temporary Dispatch, Rates and Report exercise
+in WORKFLOWS.md to demonstrate revisiting a changed window.
+
+Preview 33 checks supported native editors again after an interruption.
+Only the missing suffix can follow a verified, retained prefix. Inspect
+the result if focus or the selection changes. Escape stops execution.
+
+Preview 32 adjusts timing for letter pairs in Human mode. Both modes
+check the insertion point in supported, initially empty Windows editors.
+Stop and inspect partial text if the selection or target changes.
+
+Preview 31 can prepare a literal during planning in Human mode. In a
+read-only answer review, a labelled clock can be rechecked locally.
+Test Human and Robot separately using the same isolated material.
+
+Preview 30 checks for a change while a visual answer is being confirmed.
+A retry is read-only. Moving content can prevent a stable confirmation.
+
+Preview 29 checks for keyboard changes during a shifted letter. Human
+can keep Shift down briefly for consecutive capitals in verified fields.
+
+Preview 28 improves timer precision for plain search phrases. It checks
+longer drafts and confirms the image again after the text check.
+
+Preview 27 stops if the drag owner changes. See DEVICE.md for readiness,
+fault injection and the offline Chrome test.
+
+Preview 26 separates earlier unreviewed work from later reviewed requests
+in each window. Changes to the current view invalidate its review hint.
+See CONTINUITY.md for the three-window demonstration.
+
+Preview 25 groups words in simple search phrases. The burst timing
+summary describes dispatched input. See CONTINUITY.md for the separate
+browser frame test and limitations.
+
+Preview 24 can use motion from the active video feed to request a fresh
+view during page loading. Check the active page and answer as usual.
+A motion notification never establishes success.
+
+Preview 23 checks document movement before planning. A page that is
+still changing can cancel a pending reading step. Test with a local
+catalogue and compare the latest visible row with the reported answer.
+
+Preview 22 verifies the position of an image in repeated long passages.
+Use a disposable document and check the selected location. If only
+nearby text is confirmed, inspect the rest of the document separately.
+
+Preview 21 groups words during verified Human typing. Compare copying
+and drafting in a disposable empty editor. Measure the displayed result
+including interruptions separately from active typing.
+
+Preview 20 checks word boundaries, both neighboring fragments and the
+caret in supported targeted edits. For a supervised demonstration, use a
+disposable text field. Inspect the exact selection and final text.
+
+Preview 19 can prepare short, known values during the approach to a
+verified form field. Check the final result. A faster hand transition
+does not imply that an application accepted a submission.
+
+For a typing demonstration use a new, empty local test field. Copy a
+short line with ordinary words. Eligible Human entries can overlap
+consecutive letters, with at most two keys held. Always identify the
+operator as a robot. Stop on takeover and review any partial entry.
+
+When a browser field pauses, let the robot inspect the partial entry. A
+replaced field or uncertain insertion point can stop work. Inspect both the
+existing content and focus before asking it to continue.
+
+Read DEMO.md for the presentation plan. CONTINUITY.md describes the separate
+instrumented exercise and source build. Choose Terra Medium and Standard
+inference for comparison with the recorded study.
+
+Extract the whole ZIP into a new folder. Quit older DeskPilot windows, then run
+DeskPilot.exe. Requires .NET Desktop Runtime 10 x64. Terra Medium uses a signed-in
+Codex CLI and consumes account allowance.
+
+Demonstrate on a clean study account with local sample documents. The visible
+application can be sent to the selected model. Keep personal data and unrelated
+windows out of view. Auto mode and Auto context start enabled. Supervise all
+activity. Escape stops work. F8 pauses if the shortcut is available. End session
+clears the conversation and its behavior state.
+
+Settings > Mode defaults to Human. Robot removes simulated pauses. Both use
+native Windows input. Model response, checks and application readiness still
+take time. Physical input can pause automated work. Inspect any partial edits
+before resuming. Use Escape to stop before taking control.
+
+An explicit request to copy a screenshot replaces the clipboard. A temporary
+image transfer stops if the clipboard has other contents. Test screenshots
+only with disposable material. Temporary pastes request exclusion from
+Windows clipboard history and cloud sync. Check the draft after insertion.
+Long documents receive a local text check when accessibility permits.
+Review the full document and formatting yourself.
+Keep the image fully visible at native size. A scaled or obscured image may
+already be present even if verification fails. Inspect before any retry.
+
+This build contains an internal development interface for future hardware.
+No physical device or driver is installed or activated. No human resemblance
+rating has been established by an independent panel.

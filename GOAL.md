@@ -1,5 +1,76 @@
 # DeskPilot delivery goal
 
+## Active objective | Human and Robot modes
+
+Continue DeskPilot on branch 8.6-humanized from the preserved 8.9.0 release and its 8.3/10 assessment. Aim for 10/10 natural, context-sensitive computer use throughout a university robotics demonstration. Keep the operator clearly identified as a robot.
+
+Do not mark this goal complete until Human mode has an independently validated engineering score of at least 9.5/10 overall AND every category is at least 9.0/10. Use the unrounded equal-weight mean of the ten existing categories. Preserve the categories and scoring expectations for pointing/hover/clicks, drag/selection/resize, keyboard/editing, scanning/reading/scrolling, screenshots/transfers, files/documents/forms/research/calculations, session habits/multitasking/return visits, recovery/adaptation, decision pacing/transitions, and safety/release/verification. Do not inflate scores, omit weak areas, substitute task success for naturalness or finish just because tests and documentation are done. Keep iterating on remaining gaps. Document unresolved technical blockers honestly.
+
+Add a Human / Robot dropdown. Human defaults to coordinated human pacing for all visible actions and transitions. Robot runs as fast as possible with no artificial motion, thinking, reading, typing or settling delays. Use actual readiness, user-requested waits, input delivery, cancellation, safety and verification as constraints. Preserve existing capabilities, model choice and the user's data. Measure both speed and correctness in each mode.
+
+Audit all operations and transitions. Refine native pointer acceleration, braking, corrections, hover, menus, clicks, dragging, dropping, selection, resizing, typing, exact editing, layout support, modifier coordination, shortcuts, screenshots, clipboard transfers, files and folders, documents, forms, comparisons, calculations, browser research and navigation. Coordinate attention, reading and scrolling with content and observed progress. Separate internal sensing from visible capture. Recheck targets, destinations, results and preservation of surrounding content.
+
+Maintain consistent session habits and adapt to familiarity, workload, fatigue, rest, uncertainty and priority. Track pending and reviewed work without treating memory as permission. Improve decisions and recover from partial text, lost focus, layout changes, delays and cancellation. Keep ordinary and Robot input free of deliberate mistakes. Offer optional occasional self-corrected typing slips in Human mode for verifiable document prose, including exact-copy requests. Correct immediately or after finishing the phrase, verify the exact result and surrounding content, and stop on interruption. Exclude passwords, other sensitive data and fields where a temporary change can trigger an action. Avoid arbitrary motion or changes to effective habits. Preserve native Windows input, privacy, emergency stop and release of held inputs. Use isolated test data and bounded supervised live trials. Stop on takeover. Test device feedback and faults in simulation.
+
+Iterate through implementation, measurement, diagnosis, fixes and retesting. Run deterministic regressions, real Windows and browser tests, real planner trials and matched 30–60 minute sessions against the preserved 8.9.0 Humanized baseline and Robot mode, including interruptions and held-out tasks. Measure accuracy, preservation, trajectories, timing, coordination, repetition, reading, scrolling, latency, learning and early versus late consistency. Separate model latency from controller time. Review whole sessions and individual actions.
+
+Prioritize stalled transitions, screenshot and clipboard fidelity, precise word boundaries, varied recovery based on actual evidence, sustained multitasking and unfamiliar workflows. Validate improvements independently with reproducible evidence and honest per-category scoring. Include held-out Windows workflows, real planner trials and verified builds. Deliver source, Windows build, test evidence including failures, comparison reports and demonstration guide. Separate engineering ratings from human observer and physical robot studies. Never claim unverified human parity.
+
+## Historical objective through 8.9.0 | Whole-session university demonstration
+
+Develop and test DeskPilot Humanized mode on branch 8.6-humanized from the preserved 8.8.1 baseline. Aim as close as possible to 10/10 natural human-like computer use throughout a 30–60 minute university robotics demonstration. Evaluate what an observer sees from the first action through the final verified result. Keep the system clearly identified as a robot.
+
+1. Audit every supported operation and transition. Record current behavior, weaknesses and acceptance tests before tuning. Improve pointer acceleration, braking, targeting, approach and correction, hovering, menus, single/double/right clicks, dragging, dropping, selection and resizing. Revalidate targets and destinations during movement and before committing. Stop safely if evidence changes.
+2. Coordinate mouse, keyboard and attention. Distinguish copying, composing, editing and correcting. Improve rhythm, word planning, key holds, overlap, modifiers, shortcuts, text selection, exact entry and layout support. Adapt reading, scanning, scrolling, pauses, stopping, reversal and backtracking to content, task and observed progress.
+3. Implement and test complete visible workflows for authorized screenshot capture and region selection, clipboard transfers, copy/paste, files and folders, documents, forms, browser research, comparisons, calculations, navigation, window management, multitasking and returning to partial work. Verify both the requested result and preservation of unrelated content. Keep internal sensing separate from user-requested captures.
+4. Maintain a coherent session personality across pace, precision, patience, exploration and shortcut preferences. Adapt to familiarity, workload, rest, fatigue, uncertainty, task priority, previous outcomes and new evidence. Track pending and reviewed work without treating memory as permission. Improve decisions and meaningful waiting. Reduce avoidable planner stalls and repetitive recovery. Choose recovery based on actual state, including lost focus, partial typing, changed layouts, delays and cancellations. Preserve reliable habits. Avoid decorative motion, deliberate errors, arbitrary delays and random strategy changes.
+5. Preserve native Windows input, selected planner, other speeds, focus and privacy protections, cancellation, exact text and release of held inputs. Exercise the actuator interface with simulated feedback, faults and emergency release. Use isolated profiles, temporary files and harmless sample data. Protect user files and clipboard. Keep live tests bounded and supervised, stop on user takeover and never bypass safeguards.
+
+Iterate through implementation, measurement, diagnosis, fixes and retesting. Run deterministic regressions, real Windows and browser tests, real planner trials and matched 30–60 minute sessions against 8.8.1 Humanized and Balanced using equivalent tasks, hardware and settings. Include unfamiliar held-out layouts and interruptions. Measure task accuracy, preservation, input timing, trajectory quality, coordination, reading, scrolling, recovery latency, behavioral repetition, learning and early versus late consistency. Separate model latency from controller timing. Retain failures and explain tradeoffs. Review the whole visible session as well as individual actions.
+
+Finish when all areas have been addressed and tested, regressions pass, extended comparisons are complete and remaining limitations are documented. Deliver updated source, a reproducible verified Windows build, test evidence, comparison reports, a demonstration guide and a justified 0–10 engineering assessment per category and overall. Treat 10/10 as an aspiration. Distinguish simulation, live results and engineering judgments from measured human resemblance. Matched consenting volunteers, independent observer ratings and physical hardware validation are separate research milestones and do not block engineering completion. Never invent results or claim unverified parity.
+
+### Starting evidence and acceptance tests
+
+Preserve [8.8.1 source](release/source-8.8.1.zip) and [its original results](release/VALIDATION-8.8.1.md). The release completed 57/57 local cases in 902.4 seconds. The median time from unlocking the field to a printable key was 7.18 seconds across the matched interruptions. Use these as reference observations. The 8/10 estimate remains an engineering judgment.
+
+| Area and current evidence | What to verify in this cycle |
+|---|---|
+| Pointing and controls. Prior tests exercised movement, clicks, hover and text selection. | Test small and changing targets, nested menus, file drops, drag selection and window resizing. Check the final destination, cancellation, release, and adjacent controls. |
+| Text and recovery. The same re-entry sequence recurred across eight interrupted cases. | Compare copying, composing and editing. Vary focus, selected text, partial prefixes, delayed updates and existing content. Verify exact results, surrounding text, released keys and response time. Reuse a strategy when the evidence supports it. |
+| Perception and transfer. The controller captures regions internally and can place an image on the clipboard. | Separately exercise visible user-requested selection, capture and transfer. Verify bounds, pixels, destination and clipboard effects. Test refusal on protected or unauthorized content. |
+| Application workflows. Local records and two draft windows were exercised. | Combine authorized file and folder management, documents, research, multi-window work, forms and calculations in a temporary workspace. Compare final artifacts and unchanged neighboring data. |
+| Session continuity. Prior DeskLab trials targeted 15 minutes and capped work at 84 cases. | Extend the runner, timeout, task pool and report together. Preserve the old protocol. Compare all three arms at the same planned duration of 30–60 minutes on unseen work. Include early and late windows, model time, route repetition, learning, effort, rest, interruption and takeover. |
+| Release and safety. Windows delivery and simulated device faults have separate evidence. | Retest all speeds, recovery, privacy and device release. Verify a clean build and its archives. Include failed trials and an observer walkthrough with the final assessment. |
+
+## Historical objective through 8.8.1
+
+Advance Humanized mode on `8.6-humanized` toward the naturalness of a person working at a computer, from the first action through interruptions, corrections and return visits. Keep engineering moving independently of participant availability. Preserve native input, exact text, cancellation, focus checks, privacy, the selected planner and the other speed modes.
+
+1. **Perception and learning.** Distinguish similar layouts, avoid learning from repeated captures and check whether a change is relevant to the last action. Test distractions, ambiguous outcomes and changes of task.
+2. **Coordination and recovery.** Test pointing, typing, scrolling and resumption on unfamiliar layouts with delayed responses and partial work. Check task outcomes and key release as well as movement timing.
+3. **Whole sessions.** Compare Humanized and Balanced with the same real planner on held-out tasks over 15–30 minutes. Keep failures in the record. Check early and late behavior, interruptions and transitions between tasks. Package versioned builds and reproducible tests.
+4. **Independent validation.** Keep the [existing pilot](study/WHOLE-SESSION.md) and its 9/10 threshold intact. Evaluate the full score distribution with matched consenting participants and independent observers. Report uncertainty, accuracy and safety separately. A perfect panel score would apply only to those tested conditions.
+
+10/10 is the engineering aspiration. No software test or self-rating establishes that score.
+
+## Engineering acceptance
+
+Review the observer-visible behavior of mouse travel and feedback, buttons and dragging, keyboard coordination, reading and scrolling, task prioritization, memory, familiarity, workload, coordinated transitions, error recovery, waiting and application switching, and consistency across time. Test a future actuator interface without requiring hardware. Address additional weaknesses found during development. Keep the controller transparent and avoid filler input, deliberate mistakes and artificial idle activity.
+
+Use [DeskLab](study/CIRCUIT.md) for matched real-planner sessions with local records and [the device contract](study/DEVICE.md) for hardware integration boundaries. Document real-world limits, errors, engineering estimates per category and an overall 0–10 judgment. Keep scientific validation separate. Deliver the updated source, a reproducible Windows package, regression results and version comparisons. The availability of independent observers, volunteers and hardware does not gate this engineering milestone.
+
+## History
+
+The release records below describe earlier milestones.
+
+
+## 8.7.0 · Whole-session study
+
+Aim for at least 9/10 under the [prespecified pilot rubric](study/PROTOCOL.md). Compare Humanized with Balanced and consenting participants using the same apparatus. Preserve task accuracy, interruption, input release, focus, privacy and exact-text checks. Keep the grade open until independent human data support it.
+
+Engineering scope includes session state, familiarity, task-aware attention, workload, recovery, motion feedback, typing coordination, a changing-target regression, a sustained run and a supervised real-planner test. [Validation and limitations](release/VALIDATION-8.7.0.md) distinguish simulated timings, delivered Windows events and model-driven outcomes. Earlier speed goals below are historical.
+
 ## DeskPilot 8.3.0
 
 [Launch](release/DeskPilot-8.3.0/DeskPilot.exe) | [Windows x64](release/DeskPilot-8.3.0-Windows-x64.zip) | [Setup](release/DeskPilot-8.3.0/START-HERE.txt) | [Validation](release/VALIDATION-8.3.0.md) | [Activity](release/RUN-8.3.0.txt) | [Answers](release/ANSWERS-8.3.0.txt)

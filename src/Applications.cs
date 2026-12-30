@@ -137,12 +137,12 @@ internal sealed partial class Desktop
         // Another window can surface by itself while a program starts. Only the user's own input counts.
         bool Interrupted()=>QuietFor()+250<Environment.TickCount64-launched;
         for(int i=0;i<110;i++){
-            await Task.Delay(120,stop);
+            if(pace!=Pace.Robot||i>0)await Task.Delay(120,stop);
             var foreground=Front();
             if(Owns(app,foreground)){
                 // A passive request still checks focus, window identity and live controls
                 // again before dispatch and after the response.
-                await Task.Delay(observationOnly?240:460,stop);
+                if(pace!=Pace.Robot)await Task.Delay(observationOnly?240:460,stop);
                 if(InFront(foreground)&&Owns(app,foreground)){
                     NewWindow=!old.Contains(foreground);
                     return foreground;
@@ -159,7 +159,7 @@ internal sealed partial class Desktop
                     Raise(fresh);launched=Environment.TickCount64;
                 }
             }else if(foreground!=0&&foreground!=owner&&old.Contains(foreground)&&Interrupted()){
-                throw new InteractionChangedException("Focus changed during launch.");
+                throw new OperatorIntervention("Focus changed during launch.");
             }
         }
         throw new Reobserve("Could not verify the window for "+app.Name+". Check whether it is already open.");

@@ -36,7 +36,13 @@ internal sealed record Frame(nint Handle, uint Pid, Rectangle Bounds,Size ImageS
         if(expected==0||foreground!=expected||owner!=pid||minimized||actual!=bounds)
             throw new StaleCapture("Window changed during capture. Discarded the frame.");
     }
-    public static Frame Capture(WindowContext expected,Rectangle? area=null,Rectangle[]? hidden=null){
+    public static Frame Capture(WindowContext expected,Rectangle? area=null,Rectangle[]? hidden=null)=>
+        Snapshot(expected,area,hidden,null).View;
+
+    // A requested image and the evidence used to validate it must come from
+    // the same print. Only the reduced JPEG view may enter the planner.
+    internal static (Frame View,byte[]? Pixels,Rectangle Region) Snapshot(WindowContext expected,Rectangle? area,
+        Rectangle[]? hidden,Rectangle? selection,string? captureGoal=null,CancellationToken stop=default){
         var hwnd=expected.Window;
         if(!Desktop.InFront(hwnd)||!expected.Alive)throw new StaleCapture("View changed before capture.");
         var bounds=Rect(hwnd);
@@ -71,9 +77,22 @@ internal sealed record Frame(nint Handle, uint Pid, Rectangle Bounds,Size ImageS
         var crop=page;crop.Offset(-view.Left,-view.Top);
         using var part=area.HasValue?original.Clone(crop,original.PixelFormat):null;
         var result=Encode(part??original,hwnd,expected.Pid,page)with{Host=menus.Count>0?bounds:null};
+        byte[]? pixels=null;
+        var chosen=selection??Rectangle.Empty;
+        if(selection is {} region){
+            if(area!=null||menus.Count>0||!bounds.Contains(region)||region.Width<=0||region.Height<=0)
+                throw new StaleCapture("Selection is outside the original document.");
+            if(captureGoal!=null&&hidden!=null)
+                chosen=CaptureEdges.Refine(original,bounds,region,hidden,captureGoal,stop);
+            region.Offset(-bounds.X,-bounds.Y);
+            using var exact=original.Clone(region,original.PixelFormat);
+            using var buffer=new MemoryStream();
+            exact.Save(buffer,ImageFormat.Png);
+            pixels=buffer.ToArray();
+        }
         GetWindowThreadProcessId(hwnd,out var owner);
         ValidateSnapshot(hwnd,expected.Pid,bounds,Desktop.InFront(hwnd)?hwnd:0,owner,Rect(hwnd),IsIconic(hwnd));
-        return result;
+        return (result,pixels,chosen);
     }
     sealed class Holder(Action end):IDisposable{public void Dispose()=>end();}
     static Bitmap? Print(nint hwnd,Size size){

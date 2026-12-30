@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.Http;
 using System.Text.Json;
 namespace DeskPilot;
 
@@ -37,13 +38,64 @@ internal sealed class ResultReview
     public string? Draft{get;private set;}
     public int Checks{get;private set;}
     Frame? reviewed;
+    WindowContext? disputedOwner;
+    int remaining;
+    internal bool Disputed=>disputedOwner!=null;
+    internal const string RetryNote="The view changed during final confirmation. The earlier answer is unconfirmed. Inspect the latest image and give the current answer. Observation only. Do not repeat any operation.";
+    internal bool Final(string op)=>op=="verified"||op=="done"&&(Draft!=null||Checks>=2&&!Disputed);
+    internal bool Allows(VisualAction[] actions)=>!Disputed||FormReview.Passive(actions);
+    internal void RequireOwner(WindowContext? owner){
+        if(Disputed&&owner!=disputedOwner)
+            throw new Handoff("The disputed result belongs to another window. Inspect the original result.");
+    }
+    internal void BeginObservation(WindowContext? owner){
+        RequireOwner(owner);
+        if(Disputed&&remaining--<=0)
+            throw new Handoff("Could not confirm a stable answer in the original window. Inspect the current result.");
+    }
+    internal static bool SameFrame(Frame shown,Frame fresh)=>
+        shown.Handle==fresh.Handle&&shown.Pid==fresh.Pid&&shown.Bounds==fresh.Bounds&&
+        shown.Host==fresh.Host&&shown.ImageSize==fresh.ImageSize&&shown.Jpeg.AsSpan().SequenceEqual(fresh.Jpeg);
+    // The last approval describes the image seen by the planner, not
+    // necessarily the first draft. Compare against that last observation.
+    internal async Task<bool> ConfirmAnswer(WindowContext shownOwner,Frame shown,WindowContext current,Frame fresh,
+        VisualAction action,bool clockEligible,double elapsedSeconds,Func<Task<Frame>> recheck,CancellationToken ct){
+        ct.ThrowIfCancellationRequested();
+        RequireResultWindow(shownOwner,shown,current,fresh);
+        if(clockEligible&&action is {Op:"verified",IncidentalClock:true}&&Draft!=null&&!SameFrame(shown,fresh)&&
+           await ReviewClock.Check(shown,fresh,elapsedSeconds,ct)){
+            // The local read can take time. Check all pixels again before
+            // accepting. A third change is not excused by the clock proof.
+            ct.ThrowIfCancellationRequested();
+            var last=await recheck();
+            ct.ThrowIfCancellationRequested();
+            RequireResultWindow(shownOwner,shown,current,last);
+            if(SameFrame(fresh,last))return true;
+        }
+        return Confirm(shownOwner,shown,current,fresh);
+    }
+    void RequireResultWindow(WindowContext shownOwner,Frame shown,WindowContext current,Frame fresh){
+        if(current!=shownOwner||shownOwner.Window!=shown.Handle||shownOwner.Pid!=shown.Pid||
+            fresh.Handle!=shown.Handle||fresh.Pid!=shown.Pid||
+            reviewed!=null&&(reviewed.Handle!=shown.Handle||reviewed.Pid!=shown.Pid)||
+            Disputed&&current!=disputedOwner)
+            throw new Handoff("The result window changed during confirmation. Check the current result.");
+    }
+    internal bool Confirm(WindowContext shownOwner,Frame shown,WindowContext current,Frame fresh){
+        RequireResultWindow(shownOwner,shown,current,fresh);
+        if(SameFrame(shown,fresh))return true;
+        Continued();
+        if(Disputed)throw new Handoff("The result changed again. No answer confirmed. Inspect the live view.");
+        disputedOwner=current;
+        remaining=4;
+        return false;
+    }
     internal bool Identical(Frame? fresh)=>Draft!=null&&reviewed!=null&&fresh!=null&&
-        fresh.Handle==reviewed.Handle&&fresh.Pid==reviewed.Pid&&fresh.Bounds==reviewed.Bounds&&
-        fresh.ImageSize==reviewed.ImageSize&&fresh.Jpeg.AsSpan().SequenceEqual(reviewed.Jpeg);
+        SameFrame(reviewed,fresh);
     internal static bool CheckStart(int round,bool auto,bool observeOnly,bool permitScreen,bool hasView,bool resume)=>
         round==1&&auto&&!observeOnly&&permitScreen&&!hasView&&!resume;
     public bool Defer(string answer,bool hasView,int round,Frame? frame=null){
-        if(!hasView||Draft!=null||round>=RecoveryBudget.Decisions||Checks>=2)return false;
+        if(!hasView||round>=RecoveryBudget.Decisions||Final("done"))return false;
         reviewed=frame;Draft=answer;Checks++;return true;
     }
     public void Continued(){Draft=null;reviewed=null;}
@@ -53,31 +105,63 @@ internal sealed class ResultReview
 internal sealed class ModelLost(Exception cause):Exception(cause.Message,cause);
 
 // Retain only the digest of the most recent full view shared in this Terra thread.
-internal sealed record SharedView(WindowContext Owner,Rectangle Bounds,Size Size,byte[] Digest,long At)
+internal sealed record SharedView(WindowContext Owner,Rectangle Bounds,Rectangle? Host,Size Size,byte[] Digest,long At)
 {
     internal static SharedView From(WindowContext ctx,Frame f,long now)=>
-        new(ctx,f.Bounds,f.ImageSize,System.Security.Cryptography.SHA256.HashData(f.Jpeg),now);
+        new(ctx,f.Bounds,f.Host,f.ImageSize,System.Security.Cryptography.SHA256.HashData(f.Jpeg),now);
     internal bool Eligible(WindowContext ctx,long now)=>ctx==Owner&&now-At is >=0 and <=90000;
-    internal bool Matches(Frame f)=>f.Handle==Owner.Window&&f.Pid==Owner.Pid&&f.Bounds==Bounds&&f.ImageSize==Size&&
+    internal bool Matches(Frame f)=>f.Handle==Owner.Window&&f.Pid==Owner.Pid&&f.Bounds==Bounds&&f.Host==Host&&f.ImageSize==Size&&
         System.Security.Cryptography.SHA256.HashData(f.Jpeg).AsSpan().SequenceEqual(Digest);
 }
 
 // One conversation, one visual policy and one executor for the entire session.
 // No app or website supplies steps. A slot is an observed local window, never a model-supplied HWND.
-internal sealed class VisionSession(Provider mode):IDisposable
+internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDisposable
 {
     // These first steps do not depend on what the page currently looks like.
     internal static bool LayoutFree(VisualAction a)=>a.Op is "open" or "switch" or "see" or "wait" or "done" or "verified"||
         a.Op=="key"&&a.Value?.ToLowerInvariant() is "ctrl+l" or "ctrl+t" or "ctrl+n" or "alt+left" or "alt+right" or "f5" or "ctrl+r";
-    readonly VisualModel model=new(mode);
+    readonly VisualModel model=new(mode,planner);
     readonly CancellationTokenSource lifetime=new();
     readonly List<WindowContext> slots=[];
+    // Optional additional restrictions for a bounded study. Never bypass normal checks.
+    internal IInteractionDevice? Device{get;init;}
+    internal nint StudyWindow{get;init;}
+    internal IReadOnlyList<WindowContext>? StudyWindows{get;init;}
+    internal bool InStudyScope(WindowContext target)=>(StudyWindow==0||StudyWindow==target.Window)&&
+        (StudyWindows==null||StudyWindows.Contains(target));
+    void RequireScope(WindowContext target){
+        if(!InStudyScope(target))throw new Handoff("Study window changed.");
+    }
+    internal Func<VisualAction,Frame?,bool>? StudyAllows{get;init;}
+    internal SessionBehavior Behavior{get;}=new();
+    // A fixed vocabulary for the robot badge. Never display user or screen text here.
+    internal string Activity{get;private set;}="Starting";
+    internal static string ActivityFor(string op)=>op switch{
+        "open" or "switch"=>"Switching",
+        "wait"=>"Waiting",
+        "capture"=>"Selecting",
+        "type"=>"Typing",
+        "key"=>"Keyboard",
+        "paste"=>"Pasting",
+        "drag"=>"Dragging",
+        "scroll"=>"Scrolling",
+        "click" or "rightClick" or "doubleClick" or "move"=>"Pointing",
+        _=>"Checking"
+    };
     readonly Queue<string> history=new();
     readonly List<string> receipts=[];
     WindowContext? current;
     (WindowContext Source, Rectangle Bounds, Cue Note)? guide;
-    bool uncertainPaste;
+    bool imageConsumed,imageConfirmed;
+    internal CaptureResults Screenshots{get;}=new();
+    Desktop.WriteLimit? unfinished;
+    Desktop.WordProof? wordProof;
+    WindowContext? pausedForm;
+    Desktop.FormPress? priorPress;
+    ClickReceipt? clickEvidence;
     public string? PausedRequest{get;private set;}
+    internal string? CutNotice{get;private set;}
     public nint ShowTarget{get;private set;}
     internal TokenUsage Total=>model.Meter.Total;
     internal TimeSpan ModelTime=>model.Meter.ModelTime;
@@ -86,8 +170,9 @@ internal sealed class VisionSession(Provider mode):IDisposable
     internal void Warm()=>model.Warm(VisualAction.Instructions,lifetime.Token);
     internal bool ReadyFor(Provider choice)=>choice==mode&&!model.Failed;
     internal void Interrupt(){lastShared=null;model.Dispose();}
-    public void Dispose(){lifetime.Cancel();model.Dispose();lifetime.Dispose();}
+    public void Dispose(){Screenshots.Dispose();wordProof=null;priorPress=null;pausedForm=null;unfinished=null;PausedRequest=null;clickEvidence=null;lifetime.Cancel();model.Dispose();lifetime.Dispose();}
     int Bind(WindowContext target){
+        RequireScope(target);
         int index=slots.FindIndex(x=>Desktop.SameOwner(x,target));
         if(index<0){
             if(slots.Count>=32)throw new Handoff("Window limit reached.");
@@ -98,45 +183,98 @@ internal sealed class VisionSession(Provider mode):IDisposable
     }
     static readonly string[] launchers=AppSpec.All.Where(a=>a.Installed).Select(a=>a.Name).ToArray();
     internal async Task<string> Run(string request,WindowContext? source,bool resume,bool auto,bool context,bool guides,
-        Pace pace,VideoMode video,nint owner,Action<string> log,Action<Cue> show,CancellationToken ct){
+        Pace pace,VideoMode video,nint owner,Action<string> log,Action<Cue> show,CancellationToken ct,bool draftCorrections=false,int targetSeconds=0){
         var clock=Stopwatch.StartNew();
+        if(resume&&CutNotice is {} pendingCut)return pendingCut;
+        CutNotice=null;
+        var cut=new CutReceipt();
+        Activity="Starting";
         var previousView=lastShared;
         lastShared=null;
-        var desktop=new Desktop(ct,pace){HybridViews=mode.IsTerra()&&video==VideoMode.Hybrid};
-        var human=pace==Pace.Humanized?new HumanInput():null;
+        bool robot=pace==Pace.Robot;
+        var behavior=pace==Pace.Humanized?Behavior:null;
+        behavior?.Begin(request,resume,targetSeconds);
+        var timedReading=behavior is {Intent:AttentionTask.Study or AttentionTask.Compare}&&!InputRules.Sensitive(request)
+            ?behavior.Target:null;
+        var word=(robot||behavior!=null)?WordRequest.Parse(request):null;
+        var desktop=new Desktop(ct,pace,behavior?.Hands,Device){
+            RequestedWord=word,
+            AllowDraftCorrections=draftCorrections&&auto&&!resume&&behavior!=null&&word==null&&DraftCorrection.Permitted(request),
+            HybridViews=mode.IsTerra()&&video==VideoMode.Hybrid,
+            VisualReading=auto&&!InputRules.NoScreen(request)&&!InputRules.Sensitive(request),
+            RobotReading=robot&&SessionBehavior.ReadingGesture(SessionBehavior.Classify(request),request),
+            PreserveWordEdges=(pace is Pace.Humanized or Pace.Robot)&&Desktop.NarrowEdit(request),
+            RequireSelectedWord=(pace is Pace.Humanized or Pace.Robot)&&Desktop.SingleWordEdit(request)
+        };
+        var human=desktop.Human;
         using var telemetry=desktop.ReportTo(log);
         ShowTarget=0;
         if(!resume){
             if(PausedRequest!=null)Remember(PausedRequest,"Interrupted. Check for partial edits.");
-            receipts.Clear();uncertainPaste=false;
+            receipts.Clear();wordProof=null;imageConsumed=imageConfirmed=false;unfinished=null;pausedForm=null;priorPress=null;
         }
+        desktop.LastFormPress=priorPress;
+        if(resume&&request!=PausedRequest)throw new Handoff("Resume requires the original request.");
         PausedRequest=request;
+        var originalLiteral=desktop.RestrictLiteral(request);
+        bool restricted=resume&&unfinished!=null;
+        bool uncertainCommand=false;
+        var exactRequest=originalLiteral==null?null:EntryScope.Parse(request);
+        bool enteredLiteral=false,attemptedLiteral=false;
+        var literalGuard=auto&&!resume&&exactRequest?.FocusedOnly==true?new EntryScope.ReceiptGuard():null;
         var (observeOnly,preserveOthers)=InputRules.Scope(request,auto);
+        if(word!=null)preserveOthers=true;
         bool permitScreen=!InputRules.NoScreen(request);
+        if(!resume)clickEvidence=ClickReceipt.Create(request,(!robot&&human==null)||!auto||observeOnly||
+            !permitScreen||exactRequest!=null||word!=null);
+        desktop.ClickEvidence=clickEvidence;
         var active=permitScreen?source??(resume||context?current:null):null;
         if(active?.Valid!=true)active=null;
+        var wordOwner=word==null?null:active;
         var operatorWindow=owner;
         var review=new ResultReview();
-        int decisions=0,executed=0;
+        var reference=robot||human!=null?new ReferenceReview(request):null;
+        FormFollowup? finalForm=pausedForm==null?null:new(pausedForm);
+        EntryCheck? entryCheck=null;
+        TextReview? transferCheck=null;
+        bool firstTransferView=false,transferInFlight=false,retryTransfer=false;
+        TransferPlan? transferOrigin=null;
+        string? requiredEntry=null;
+        WindowContext? formResultOwner=pausedForm;
+        Frame? firstFormView=null;
+        bool disputedForm=false;
+        int decisions=0,executed=0,wordObservations=0;
         long lastDispatch=0;
         VideoFeed? feed=null;
         Rectangle feedBounds=default;
         WindowContext? feedTarget=null;
         Frame? reviewCheck=null;
+        CaptureReview? pendingCapture=null;
+        bool pendingWordReview=false;
+        Desktop.InlineInsertion.Receipt? pendingInline=null;
         bool justNavigated=false,fragment=false,forceImage=false;
         WindowContext? requestedRead=null;
+        ScanPair? pendingScan=null;
         Frame? detail=null;WindowContext? detailContext=null;
+        var delivery=new CaptureDelivery(request,desktop.Transfers,Screenshots);
         Bitmap? clip=null;
-        bool pasted=uncertainPaste;
+        bool delivered=imageConsumed;
+        bool requireImage=auto&&!observeOnly&&permitScreen&&delivery.Target!=CaptureTarget.None;
         var pointer=Cursor.Position;
         bool recover=false,handback=false,ours=false,restarted=false,sendCatalog=true;
         var known=Desktop.OpenWindows();
         long first=-1;
         var budget=new RecoveryBudget();
         var repeated=new Dictionary<string,int>();
+        int findingsRound=0;
+        WindowContext? findingsOwner=null;
         string Finish(string result){
+            if(cut.Notice is {} warning)result=warning+"\n"+result;
             Remember(request,result);
+            wordProof=null;priorPress=null;pausedForm=null;
             PausedRequest=null;
+            clickEvidence=null;
+            unfinished=null;
             return result;
         }
         void Receipt(string s){
@@ -148,6 +286,12 @@ internal sealed class VisionSession(Provider mode):IDisposable
             if(feed!=null){await feed.DisposeAsync();feed=null;}
         }
         async Task<string> ReportLimit(string reason){
+            if(literalGuard!=null&&!enteredLiteral)return Finish(EntryScope.ReceiptGuard.Unconfirmed);
+            if(requireImage&&!imageConfirmed)return Finish(CaptureDelivery.Missing);
+            if(word!=null)return Finish(WordRequest.Unconfirmed);
+            if(finalForm!=null||review.Disputed||transferCheck!=null||entryCheck!=null||desktop.PendingInsertion!=null)return Finish("The current result could not be confirmed. No further input sent.");
+            clickEvidence?.RequireKnown();
+            if(clickEvidence is {Delivered:false})return Finish(reason+"\n"+ClickReceipt.Missing);
             await Release();
             ct.ThrowIfCancellationRequested();
             log("Limit: "+reason);
@@ -167,31 +311,59 @@ internal sealed class VisionSession(Provider mode):IDisposable
             return Finish(partial==null?reason:reason+"\n\n"+partial);
         }
         try{
+            clickEvidence?.RequireKnown();
+            if(word!=null&&wordOwner==null)
+                throw new Handoff("Open the original editor and select the intended field before requesting a word change.");
+            if(finalForm!=null){
+                finalForm.Require(active);
+                Receipt("The final form button may have been pressed. Inspect the original result only. Never resubmit.");
+            }
+            if(restricted&&!unfinished!.Applies(active,originalLiteral))
+                throw new Handoff("The interrupted entry or transfer could not be verified. Check the result and give a new instruction. No input sent.");
             model.PrepareSession(VisualAction.Instructions,lifetime.Token);
             if(active!=null){
+                RequireScope(active);
                 await desktop.Activate(active);
                 operatorWindow=active.Window;
             }
             if(resume)Receipt("Resume. Inspect current state for partial edits. No clipboard replay.");
+            if(restricted)Receipt(await desktop.CheckPausedWrite(active,unfinished!));
+            WheelTrail? pendingTrail=null;
             while(decisions<RecoveryBudget.Decisions-1){
+                clickEvidence?.RequireKnown();
+                var previousTrail=pendingTrail;
+                pendingTrail=null;
+                if(wordProof!=null&&(word==null||wordProof.Owner!=active||++wordObservations>5))
+                    throw new Handoff("The replacement needs inspection in the original editor. No further input sent.");
+                if(transferInFlight)throw new Handoff("Transfer interrupted. Inspect both fields before retrying.");
+                if(uncertainCommand)throw new Handoff("An editing command may already have changed the original content. Inspect it before another request.");
                 int round=decisions+1;
+                // One observation only. Any exception, interruption, invalid plan or
+                // request for more evidence consumes the provisional result.
+                var comparison=pendingScan;
+                pendingScan=null;
+                var insertion=pendingInline;
+                pendingInline=null;
+                bool edited=pendingWordReview;
+                pendingWordReview=false;
+                var selected=pendingCapture;
+                pendingCapture=null;
+                var entryReview=entryCheck?.Begin(active)==true?entryCheck.Binding:null;
+                finalForm?.Begin(active);
+                var firstPress=firstFormView;
+                firstFormView=null;
+                var formCandidate=finalForm?.Take();
+                var formReview=formCandidate;
                 ct.ThrowIfCancellationRequested();
                 try{
                     // Recovery runs inside the guarded loop so that a second
                     // interruption is handled the same way as the first.
                     if(handback){
                         handback=false;recover=false;
-                        if(active?.Alive!=true){
-                            await desktop.Idle(500);
-                            // The task window may have closed. Continue with what it left in front.
-                            if(active!=null)active=Desktop.Successor(active,known,ours);
-                            if(active!=null)Bind(active);
-                            operatorWindow=active?.Window??Desktop.Foreground();
-                        }else{
-                            active=await desktop.Regain(active,known,ours,log);
-                            Bind(active);operatorWindow=active.Window;
-                        }
-                        ours=false;pointer=Cursor.Position;
+                        if(active==null)throw new OperatorIntervention("The task lost focus before selecting a window.");
+                        active=await desktop.Regain(active,known,ours,pointer);
+                        Bind(active);operatorWindow=active.Window;
+                        ours=false;
                     }
                     if(recover){
                         recover=false;
@@ -205,6 +377,8 @@ internal sealed class VisionSession(Provider mode):IDisposable
                         Bind(active);operatorWindow=active.Window;
                         pointer=Cursor.Position;
                     }
+                    Activity="Checking";
+                    review.BeginObservation(active);
                     Frame? frame=null,priorViewport=null;
                     var readTarget=requestedRead;
                     requestedRead=null;
@@ -212,7 +386,10 @@ internal sealed class VisionSession(Provider mode):IDisposable
                     byte[][] images=[];
                     bool sameAsPrevious=false;
                     if(active!=null){
+                        RequireScope(active);
                         active=Desktop.Refresh(active);
+                        if(wordOwner!=null&&wordProof==null&&active!=wordOwner)
+                            throw new Handoff("Original word target changed. Inspect the editor before proceeding.");
                         slot=Bind(active);
                         var start=InteractionTiming.Now;
                         // The post-plan snapshot was captured after the model replied. If
@@ -227,49 +404,92 @@ internal sealed class VisionSession(Provider mode):IDisposable
                             sameAsPrevious=previousView.Matches(local);
                             if(sameAsPrevious)frame=local;
                         }
-                        if(justNavigated&&fragment)await Task.Delay(830,ct);
                         frame??=reuse?checkedFrame!:await desktop.Look(active);
+                        if(formCandidate!=null&&finalForm!=null){
+                            var signal=feed?.NavigationSignal(frame);
+                            var started=InteractionTiming.Now;
+                            void GuardForm(){
+                                if(Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)||!active.Valid||
+                                   desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid))
+                                    throw new Handoff("Form observation interrupted. Inspect the original result.");
+                            }
+                            frame=await finalForm.Observe(formCandidate,frame,robot,()=>desktop.Look(active),
+                                GuardForm,signal==null?null:signal.Wait,ct);
+                            desktop.Metrics.Record("form-response",started);
+                        }
+                        // A passive review can begin while the hand rests. If the
+                        // field has not visibly changed yet, use the rest of that
+                        // interval and take a new protected view before planning.
+                        if(entryCheck!=null&&entryCheck.Remaining(Environment.TickCount64)>0&&
+                           !entryCheck.Binding.CanReview(active,frame,[frame.Jpeg],
+                               desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid))){
+                            await entryCheck.Settle(ct);
+                            if(Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)||!active.Valid)
+                                throw new Handoff("Input interrupted during entry review. Inspect the current result.");
+                            frame=await desktop.Look(active);
+                            desktop.Metrics.Record("entry-repaint",start);
+                        }
                         if(justNavigated){
                             justNavigated=false;
-                            // Some pages paint their header before laying out or
-                            // jumping to the requested section. Probe locally once.
-                            bool empty=InputPacing.EmptyViewport(frame);
-                            if(!empty&&readTarget==null){
-                                await Task.Delay(165,ct);
-                                var probe=await desktop.Look(active,check:false);
-                                empty=!Frame.Similar(frame.Jpeg,probe.Jpeg,maxChanged:.025);
-                            }
-                            if(empty){
-                                log("Waiting for page content before planning.");
-                                // Waiting locally costs less than asking the model about a blank page.
-                                for(int tries=0;tries<12&&empty;tries++){
-                                    await Task.Delay(tries==0?220:300,ct);
-                                    frame=await desktop.Look(active);
-                                    empty=InputPacing.EmptyViewport(frame);
-                                }
+                            human?.Page();
+                            var destination=active;
+                            var readyStart=InteractionTiming.Now;
+                            var pulse=desktop.Hidden.Length==0&&Desktop.SameOwner(destination,feedTarget)?
+                                feed?.NavigationSignal(frame):null;
+                            var settledPage=await NavigationReadiness.ObserveWithMotion(frame,fragment,robot,readTarget!=null,
+                                share=>desktop.Look(destination,check:share),()=>{
+                                    if(Cursor.Position!=pointer||!Desktop.InFront(destination.Window))
+                                        throw new InteractionChangedException("Navigation interrupted before planning.");
+                                    if(!destination.Alive)throw new StaleCapture("Navigation window changed.");
+                                },ct,motion:pulse==null?null:pulse.Wait);
+                            desktop.Metrics.Record("navigation-readiness",readyStart);
+                            if(pulse!=null)desktop.Metrics.Record("navigation-live",readyStart);
+                            if(settledPage.Shifted)desktop.Metrics.Record("navigation-section",readyStart);
+                            frame=settledPage.View;
+                            if(!settledPage.Quiet){
+                                readTarget=null;
+                                log("Document still changing. Inspect the latest protected view before scrolling.");
                             }
                         }
                         // A model-requested reading step is one bounded native wheel event.
                         // Only execute once on the same foreground owner, with fresh evidence
                         // before and after. Never carry it through recovery or to another window.
-                        bool eligibleBrowser=auto&&active.App?.IsBrowser==true;
+                        bool eligibleBrowser=timedReading==null&&auto&&entryCheck==null&&!review.Disputed&&active.App?.IsBrowser==true;
                         if(readTarget!=null&&InputPacing.ReadNext(Desktop.SameOwner(readTarget,active),eligibleBrowser,
                            observeOnly,permitScreen,frame.SameWindow()&&!reuse&&
                            !sameAsPrevious&&detail==null&&!InputPacing.EmptyViewport(frame),fragment,executed)){
                             ct.ThrowIfCancellationRequested();
-                            if(Cursor.Position!=pointer)throw new InteractionChangedException("Interrupted before reading ahead.");
-                            var wheel=new VisualAction("scroll",X:frame.ImageSize.Width*2/5,Y:frame.ImageSize.Height*2/3,Amount:-5);
-                            var sent=InteractionTiming.Now;
-                            await desktop.Pointer(active,frame,wheel,video==VideoMode.Hybrid);
-                            pointer=Cursor.Position;
-                            executed++;budget.Completed("scroll");lastDispatch=sent;
-                            desktop.Metrics.Record("scroll",sent);
-                            Receipt($"{executed} / scroll -5 ticks for paired reading / {clock.Elapsed.TotalSeconds:F2} s");
-                            await InputPacing.Wheel(pace,Environment.TickCount64,null,ct);
-                            if(human!=null)await Task.Delay(human.AfterAction(wheel),ct);
-                            if(pace is not (Pace.Detailed or Pace.Humanized))await Task.Delay(95,ct);
-                            desktop.Metrics.Record("wheel-ready",sent);
-                            var second=await desktop.Look(active);
+                            if(Cursor.Position!=pointer)throw new OperatorIntervention("Interrupted before reading ahead.");
+                            var at=await desktop.ReadingPoint(active,frame);
+                            int ticks=desktop.ReadingTicks(active,frame);
+                            async Task<Frame> Read(Frame view,int amount,string purpose){
+                                if(Cursor.Position!=pointer)throw new OperatorIntervention("Interrupted before reading ahead.");
+                                Activity="Scrolling";
+                                var wheel=new VisualAction("scroll",X:at.X,Y:at.Y,Amount:amount);
+                                var sent=InteractionTiming.Now;
+                                await desktop.Pointer(active,view,wheel,video==VideoMode.Hybrid);
+                                pointer=Cursor.Position;
+                                amount=desktop.WheelSent;
+                                wheel=wheel with{Amount=amount};
+                                if(desktop.WheelStop!=null)Receipt(desktop.WheelStop);
+                                if(amount!=0)behavior?.ReadAhead(wheel);
+                                executed++;
+                                if(amount!=0)budget.Completed("scroll");
+                                lastDispatch=sent;
+                                desktop.Metrics.Record("scroll",sent);
+                                Receipt($"{executed} / scroll {amount} ticks {purpose} / {clock.Elapsed.TotalSeconds:F2} s");
+                                await InputPacing.Transition(pace,human,wheel,null,Environment.TickCount64,null,ct);
+                                if(pace is Pace.Quick or Pace.Balanced)await Task.Delay(95,ct);
+                                desktop.Metrics.Record("wheel-ready",sent);
+                                return await desktop.Look(active);
+                            }
+                            var second=await Read(frame,-ticks,"for paired reading");
+                            ticks=Math.Abs(desktop.WheelSent);
+                            // One small step back, only when the two views show that lines between them were skipped.
+                            if(human!=null&&ticks>0&&desktop.WheelStop==null&&executed<RecoveryBudget.Actions&&second.SameWindow()&&
+                               ScrollShift.Measure(frame,second,ticks*Desktop.TickHeight(active,frame)) is {} moved&&ScrollShift.Back(moved,ticks) is >0 and var back)
+                                second=await Read(second,back,"back to skipped lines");
+                            human?.Page();
                             if(!Frame.Similar(frame.Jpeg,second.Jpeg,maxChanged:.008))priorViewport=frame;
                             frame=second;
                         }
@@ -280,6 +500,12 @@ internal sealed class VisionSession(Provider mode):IDisposable
                             feedTarget=target;feedBounds=frame.Host??frame.Bounds;
                             feed=new VideoFeed(target.Window,video,log,ct);
                             feed.Begin(feedBounds,target.Hint,()=>Desktop.InFront(target.Window)&&target.Alive);
+                        }
+                        if(comparison!=null&&priorViewport==null){
+                            priorViewport=comparison.Take(active,frame,reuse||sameAsPrevious||detail!=null||
+                                !eligibleBrowser||!permitScreen||observeOnly||desktop.Hidden.Length!=0||
+                                AccessGate.Stuck(active.Pid)||restarted||review.Draft!=null);
+                            if(priorViewport!=null)desktop.Metrics.Record("comparison-views",start);
                         }
                         var packet=reuse||sameAsPrevious||priorViewport!=null||frame.Host!=null||desktop.Hidden.Length>0?VisionPacket.Single(frame,"local review"):feed.Packet(frame,frame);
                         images=video==VideoMode.Sheet&&packet.Kind=="sheet"?[..packet.Images,frame.Jpeg]:packet.Images;
@@ -306,101 +532,386 @@ internal sealed class VisionSession(Provider mode):IDisposable
                         images=[];
                         log("Fresh frame identical. Reusing the preceding image in this session.");
                     }
-                    bool catalog=sendCatalog||!mode.IsTerra();
+                    ReadingExtent.Position? position=null;
+                    if(frame!=null&&active!=null&&permitScreen&&behavior!=null){
+                        if(timedReading!=null&&behavior.ReadingProbe is {} direction&&auto&&!resume&&!restricted&&!restarted&&
+                           !review.Disputed&&review.Draft==null&&detail==null&&priorViewport==null&&
+                           frame.Host==null&&desktop.Hidden.Length==0&&!AccessGate.Stuck(active.Pid)&&
+                           images.Length>0&&images[^1]==frame.Jpeg)
+                            position=await desktop.ReadingPosition(active,frame,direction);
+                        behavior.Observe(active,frame,position);
+                        if(behavior.ReturnStatus!=ReturnCue.None)log($"Return / slot {slot} / {behavior.ReturnStatus}");
+                    }
+                    finalForm?.Require(active);
+                    if(transferCheck!=null)await desktop.ConfirmTransfer(transferCheck,active,pointer);
+                    if(wordProof!=null)await desktop.ConfirmWord(wordProof,active,pointer);
+                    if(formReview!=null&&(review.Draft!=null||frame==null||!finalForm!.Fresh(frame)||
+                       !formReview.CanReview(active,frame,images,desktop.Hidden.Length!=0))){
+                        log("Using ordinary review. No eligible fresh form view.");
+                        formReview=null;
+                    }
+                    review.RequireOwner(active);
+                    var shownOwner=active;
+                    if(entryCheck!=null&&(active!=entryCheck.Binding.Proof.Owner||frame==null||
+                       Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)))
+                        throw new Handoff("The original editor is no longer visible. Inspect the typed text.");
+                    if(entryReview!=null&&(review.Draft!=null||formReview!=null||active==null||
+                       !entryReview.CanReview(active,frame,images,desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid))))
+                        entryReview=null;
+                    bool captureRestricted=!mode.IsTerra()||human==null&&!robot||!requireImage||resume||
+                        review.Disputed||review.Checks>0||entryCheck!=null||finalForm!=null||word!=null||
+                        formResultOwner!=null||desktop.AwaitingEditor||active==null||desktop.Hidden.Length!=0||
+                        AccessGate.Stuck(active.Pid)||preserveOthers||clip!=null;
+                    var captureDraft=selected?.Check(active,frame,images,
+                        captureRestricted||!delivered||!imageConfirmed);
+                    var wordDraft=edited?wordProof?.Review(request,active,frame,images,
+                        !mode.IsTerra()||!auto||resume||observeOnly||!permitScreen||word==null||
+                        review.Disputed||review.Checks!=0||entryCheck!=null||finalForm!=null||formResultOwner!=null||
+                        desktop.AwaitingEditor||desktop.Hidden.Length!=0||active==null||AccessGate.Stuck(active.Pid)||
+                        clip!=null||delivered||detail!=null||round>=RecoveryBudget.Decisions-1):null;
+                    bool originRestricted=!mode.IsTerra()||!auto||resume||observeOnly||!permitScreen||restricted||
+                        human==null&&!robot||desktop.AwaitingEditor||word!=null||review.Disputed||review.Checks!=0||
+                        entryCheck!=null||finalForm!=null||formResultOwner!=null||disputedForm||preserveOthers||
+                        desktop.Hidden.Length!=0||active==null||AccessGate.Stuck(active.Pid)||clip!=null||delivered||
+                        detail!=null||round>=RecoveryBudget.Decisions-1||frame is not {Host:null};
+                    bool focusRestricted=originRestricted||images.Length!=1||images[0]!=frame!.Jpeg;
+                    bool originalField=literalGuard!=null&&!attemptedLiteral&&!originRestricted&&
+                        await desktop.ObserveOrigin(active!,pointer,round==1);
+                    var inlineDraft=insertion?.Review(desktop.PendingInsertion,active,frame,images,focusRestricted);
+                    if(inlineDraft!=null)await desktop.ConfirmInsertion(active,pointer);
+                    var transferDraft=firstTransferView?transferCheck?.Draft(active,frame,images,
+                        review.Disputed||review.Checks!=0||desktop.Hidden.Length!=0||restarted||round>=RecoveryBudget.Decisions-1):null;
+                    firstTransferView=false;
+                    var draft=entryReview?.Proposal??formReview?.Proposal??review.Draft??captureDraft??wordDraft??inlineDraft??transferDraft;
+                    bool transferProposalAllowed=TextReview.Eligible(request,round!=(retryTransfer?2:1)||executed!=0||draft!=null||
+                        !mode.IsTerra()||!auto||resume||observeOnly||!permitScreen||restricted||human==null&&!robot||
+                        active==null||frame is not {Host:null}||images.Length!=1||images[0]!=frame.Jpeg||
+                        desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid)||desktop.AwaitingEditor||requireImage||
+                        word!=null||exactRequest!=null||finalForm!=null||entryCheck!=null||review.Disputed||disputedForm);
+                    if(transferProposalAllowed&&TransferPlan.Command(request) is {} transferKey)
+                        transferOrigin=await desktop.ObserveTransfer(active!,pointer,transferKey,transferOrigin);
+                    if(retryTransfer&&(!transferProposalAllowed||transferOrigin==null||restarted))
+                        throw new Handoff("Could not reconfirm the original transfer. No shortcut sent.");
+                    bool shortTransfer=transferProposalAllowed&&transferOrigin!=null&&!retryTransfer;
+                    var pendingEntryAction=literalGuard?.Pending(exactRequest,attemptedLiteral,
+                        focusRestricted||draft!=null||enteredLiteral||desktop.PendingInsertion!=null);
+                    var entryFeedback=literalGuard?.Feedback(originalField,attemptedLiteral,pendingEntryAction==null);
+                    bool captureProposalAllowed=CaptureReview.Eligible(delivery.Target,frame,images,
+                        captureRestricted||delivered||draft!=null||round>=RecoveryBudget.Decisions-1);
+                    bool entryProposalAllowed=EntryReview.Eligible(request,round,executed,
+                        !mode.IsTerra()||human==null&&!robot||!permitScreen||resume||observeOnly||preserveOthers||
+                        draft!=null||desktop.AwaitingEditor||active==null||frame is not {Host:null}||
+                        detail!=null||images.Length==0||images[^1]!=frame.Jpeg||desktop.Hidden.Length!=0||
+                        AccessGate.Stuck(active.Pid)||delivered||clip!=null);
+                    if(entryProposalAllowed)requiredEntry=EntryScope.Literal(request);
+                    bool referenceClock=reference?.ClockScope(executed,draft,
+                        auto&&!resume&&!observeOnly&&(!review.Disputed||review.Draft!=null)&&word==null&&entryCheck==null&&finalForm==null&&
+                        formResultOwner==null&&!disputedForm&&!desktop.AwaitingEditor&&clip==null&&!delivered&&
+                        permitScreen&&active!=null&&frame is {Host:null}&&desktop.Hidden.Length==0&&
+                        !AccessGate.Stuck(active.Pid)&&images.Length==1&&images[0]==frame.Jpeg)==true;
+                    bool sourceClock=referenceClock&&draft==null;
+                    bool clockEligible=transferCheck==null&&((referenceClock&&review.Draft!=null)||
+                        wordProof==null&&entryCheck==null&&(human!=null||robot)&&formResultOwner==null&&!disputedForm&&
+                        ReviewClock.Eligible(request,review.Draft,observeOnly,executed,
+                            frame is {Host:null}&&desktop.Hidden.Length==0&&active!=null&&!AccessGate.Stuck(active.Pid)));
+                    bool isolatedEntry=literalGuard?.TakeReview(round,entryFeedback!=null,attemptedLiteral,
+                        focusRestricted||executed!=0||history.Count!=0||guide!=null||restarted)==true;
+                    bool comparisonScroll=ScanPair.Eligible(request,!mode.IsTerra()||!auto||resume||observeOnly||
+                        !permitScreen||human==null&&!robot||restricted||restarted||requireImage||review.Disputed||
+                        word!=null||entryCheck!=null||finalForm!=null||formResultOwner!=null||desktop.AwaitingEditor||
+                        transferCheck!=null||clip!=null||delivered||draft!=null||detail!=null||priorViewport!=null||
+                        active?.App?.IsBrowser!=true||frame is not {Host:null}||images.Length!=1||images[0]!=frame.Jpeg||
+                        desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid));
+                    string? comparisonEdge=comparisonScroll&&round==1&&executed==0?
+                        await desktop.ComparisonEdge(active!,frame!):null;
+                    bool checkCoverage=comparisonScroll||comparison!=null&&priorViewport!=null&&draft==null;
+                    bool catalog=isolatedEntry||sendCatalog||!mode.IsTerra();
                     sendCatalog=false;
                     var payload=JsonSerializer.Serialize(new{
-                        goal=request,round,remainingDecisions=RecoveryBudget.Decisions-round,resume,sameAsPrevious=sameAsPrevious||duplicate,unchangedReview,reviewDraft=review.Draft,observeOnly,preserveOthers,guideAllowed=guides,screenAllowed=permitScreen,
+                        attention=permitScreen&&frame!=null?behavior?.Hint():null,
+                        comparisonGuidance=comparisonScroll?ScanPair.Offer:null,
+                        comparisonEdge,entryCoverage=checkCoverage?ScanPair.Coverage:null,
+                        transferGuidance=retryTransfer||shortTransfer?TransferPlan.Guidance(request,retryTransfer):transferProposalAllowed?TextReview.Offer:transferCheck?.Guidance(draft),
+                        goal=request,round,remainingDecisions=RecoveryBudget.Decisions-round,resume,sameAsPrevious=sameAsPrevious||duplicate,unchangedReview,reviewDraft=draft,formReview=formReview!=null,entryProposalAllowed,pendingEntryAction,entryFeedback,inlineReview=inlineDraft!=null,entryReview=entryReview!=null,observeOnly=transferCheck!=null||inlineDraft!=null||observeOnly||review.Disputed||entryCheck!=null||finalForm!=null||wordProof!=null||captureDraft!=null,formSubmitted=finalForm!=null,wordCheck=word!=null,wordReplaced=wordProof!=null,preserveOthers,guideAllowed=guides,screenAllowed=permitScreen,
                         date=DateTime.Today.ToString("yyyy-MM-dd"),launchers=catalog?launchers:null,
                         windows=slots.Select((v,i)=>new{slot=i+1,app=v.Hint,available=v.Valid}).Where(x=>x.available),
                         activeSlot=slot,activeApp=active?.Hint,image=frame==null?null:new[]{frame.ImageSize.Width,frame.ImageSize.Height},
                         pairedViews=priorViewport!=null,detailFirst=detail!=null&&images.Length>1&&images[0]==detail.Jpeg,keys=catalog?Chords.All.Keys:null,
-                        captureAllowed=InputRules.Capture(request)&&clip==null&&!pasted,pasteReady=clip!=null&&InputRules.Paste(request),pasted,
+                        captureProposalAllowed,captureReview=captureDraft!=null,
+                        captureAllowed=delivery.Target!=CaptureTarget.None&&clip==null&&!delivered,
+                        captureDestination=delivery.Target==CaptureTarget.None?null:delivery.Target.ToString(),
+                        pasteReady=clip!=null&&delivery.Target==CaptureTarget.Paste,pasted=imageConfirmed&&delivery.Target==CaptureTarget.Paste,
                         previousGuide=guide?.Note.Message,previous=catalog||mode==Provider.Api?history.ToArray():null,
-                        executed=receipts.TakeLast(16),lastImageIsCurrent=true
+                        executed=receipts.TakeLast(16),lastImageIsCurrent=true,
+                        conditionalReturn=desktop.AwaitingEditor,
+                        clockReview=clockEligible?ReviewClock.Guidance:sourceClock?ReferenceReview.SwitchGuidance:null
                     });
                     detail=null;
-                    pointer=Cursor.Position;
+                    if(!observeOnly)Desktop.RequireStill(pointer,Cursor.Position);
+                    else pointer=Cursor.Position;
+                    Activity=draft==null?"Planning":"Reviewing";
                     var planStart=InteractionTiming.Now;
                     decisions++;
                     // Only for exact follow-ups, plan from already shared evidence
                     // while checking the protected fields. No new pixels are sent.
                     // Never act or report unless both tasks succeed.
                     using var approachLife=CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    Task<Point>? approach=null;
+                    Task<Desktop.ApproachResult>? approach=null;
                     VisualAction? predicted=null;
-                    long prefixAt=0;
+                    long prefixAt=0,planComplete=0;
                     Task<Frame>? validation=sameAsPrevious?desktop.Look(active!):null;
                     var stream=new PlanStream(()=>desktop.Metrics.Record("first-delta",planStart),a=>{
                         prefixAt=InteractionTiming.Now;
-                        bool enabled=auto&&!observeOnly&&permitScreen&&video==VideoMode.Hybrid&&
+                        bool enabled=clickEvidence?.HoldApproach!=true&&timedReading==null&&transferCheck==null&&word==null&&desktop.PendingInsertion==null&&finalForm==null&&(priorPress==null||priorPress.Owner!=active)&&!restricted&&exactRequest?.FocusedOnly!=true&&entryCheck==null&&!review.Disputed&&!disputedForm&&!desktop.AwaitingEditor&&!robot&&behavior?.AllowApproach!=false&&auto&&!observeOnly&&permitScreen&&video==VideoMode.Hybrid&&
                             (validation==null||validation.IsCompletedSuccessfully&&previousView!.Matches(validation.Result))&&
-                            !unchangedReview&&!duplicate&&review.Draft==null&&
+                            !unchangedReview&&!duplicate&&draft==null&&
                             executed<RecoveryBudget.Actions&&!ct.IsCancellationRequested;
-                        if(active==null||frame==null||!PlanStream.CanApproach(a,enabled,frame)||
+                        if(active==null||frame==null||StudyAllows?.Invoke(a,frame)==false||!PlanStream.CanApproach(a,enabled,frame)||
                            !Desktop.InFront(operatorWindow)||Cursor.Position!=pointer)return;
                         predicted=a;
+                        Activity="Pointing";
                         approach=desktop.Approach(active,frame,a,approachLife.Token);
                     });
                     async Task<string> Plan(){
                         string result;
                         try{
-                            result=await model.AskImages(VisualAction.Instructions,payload,images,ct,stream);
+                            result=isolatedEntry
+                                ?await model.AskIsolated(VisualAction.Instructions,payload,images,ct)
+                                :await model.AskImages(VisualAction.Instructions,payload,images,ct,stream);
                         }catch(Exception e){
                             approachLife.Cancel();
                             if(approach!=null)await ((Task)approach).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                            if(approach?.Exception?.GetBaseException() is OperatorIntervention interrupted)throw interrupted;
                             if(e is TimeoutException or InvalidOperationException or IOException or JsonException&&
-                               !ct.IsCancellationRequested)throw new ModelLost(e);
+                               !ct.IsCancellationRequested){
+                                if(isolatedEntry)throw new Handoff(EntryScope.ReceiptGuard.Unconfirmed);
+                                throw new ModelLost(e);
+                            }
                             throw;
                         }
-                        long complete=InteractionTiming.Now;
+                        long complete=planComplete=InteractionTiming.Now;
+                        if(mode.IsTerra())model.Meter.LastTerraTiming?.Report(desktop.Metrics);
+                        if(isolatedEntry)desktop.Metrics.Record("entry-reconsider",planStart,complete);
+                        if(draft!=null)desktop.Metrics.Record("review-model",planStart,complete);
+                        if(inlineDraft!=null)desktop.Metrics.Record("inline-review",planStart,complete);
+                        if(wordDraft!=null)desktop.Metrics.Record("word-review",planStart,complete);
+                        if(captureDraft!=null)desktop.Metrics.Record("capture-review",planStart,complete);
+                        if(entryReview!=null)desktop.Metrics.Record("entry-review",planStart,complete);
+                        if(formReview!=null)desktop.Metrics.Record("form-review",planStart,complete);
                         desktop.Metrics.Record("decision",planStart,complete);
                         if(prefixAt!=0)desktop.Metrics.Record("prefix-lead",prefixAt,complete);
                         if(approach!=null){
-                            // An approach is only a head start. If it was interrupted, the
-                            // ordinary checked movement below starts again.
+                            // A speculative approach never overrides a takeover.
                             await ((Task)approach).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-                            pointer=approach.IsCompletedSuccessfully?approach.Result:Cursor.Position;
+                            if(approach.Exception?.GetBaseException() is OperatorIntervention||
+                               human!=null&&approach.IsFaulted)
+                                await approach;
+                            pointer=approach.IsCompletedSuccessfully?approach.Result.Position:Cursor.Position;
                             desktop.Metrics.Record("approach-lead",prefixAt,complete);
                         }
                         if(decisions==1&&model.Tier!=null)log("Codex inference / "+model.Tier);
                         return result;
                     }
-                    Task? reading=human!=null&&frame!=null&&active?.App?.IsBrowser==true&&
-                        !duplicate&&!unchangedReview&&!sameAsPrevious&&review.Draft==null
-                        ?Task.Delay(human.ReadingMilliseconds(frame),ct):null;
+                    using var readingLife=CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    Task? reading=null;
+                    TaskCadence.NextView? nextView=null;
+                    if(human!=null&&frame!=null&&active!=null&&!duplicate&&!unchangedReview&&!sameAsPrevious&&
+                       (draft==null||entryReview!=null||captureDraft!=null||wordDraft!=null||inlineDraft!=null)){
+                        int glance=human.ReadingMilliseconds(frame);
+                        if(timedReading!=null&&!behavior!.RepeatedPassage&&draft==null&&frame.Host==null&&desktop.Hidden.Length==0&&
+                           !AccessGate.Stuck(active.Pid)&&images.Length>0&&images[^1]==frame.Jpeg){
+                            nextView=timedReading.Forecast(behavior!.InspectScroll&&!observeOnly,behavior.ReadingDirection,decisions==1&&mode.IsTerra());
+                            reading=timedReading.Read(frame,glance,behavior.Style.Patience,behavior.Careful,readingLife.Token,nextView,
+                                position?.Direction==behavior.ReadingDirection?position:null);
+                        }else reading=Task.Delay(glance,readingLife.Token);
+                    }
                     var planning=Plan();
-                    // Never leave the plan running unobserved if the pause is cancelled.
-                    if(reading!=null)await Task.WhenAll(planning,reading);
+                    if(reading!=null){
+                        try{
+                            var decision=await planning;
+                            if(!reading.IsCompleted){
+                                nextView?.Report(decision,frame!,comparisonScroll,Stopwatch.GetElapsedTime(planStart,planComplete).TotalMilliseconds,
+                                    auto&&!resume&&!restricted&&!review.Disputed?pointer:null);
+                                if(timedReading!=null)Activity="Reading";
+                            }
+                            await reading;
+                        }finally{
+                            readingLife.Cancel();
+                            await reading.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                        }
+                    }
                     if(validation!=null){
                         await Task.WhenAll(planning,validation);
                         if(!previousView!.Matches(await validation))
                             throw new StaleCapture("Screen changed during follow-up validation.");
                     }
                     var reply=await planning;
+                    if(entryCheck!=null)await entryCheck.Settle(ct);
+                    desktop.Metrics.Record("post-model",planComplete);
+                    Activity="Checking";
                     if(mode.IsTerra()&&frame!=null&&images.Length>0&&images[^1]==frame.Jpeg)
                         lastShared=SharedView.From(active!,frame,Environment.TickCount64);
                     ct.ThrowIfCancellationRequested();
-                    if(Cursor.Position!=pointer){
-                        // The user nudged the mouse while the model was thinking. Wait for
-                        // them, then keep the plan if the screen still matches it.
-                        await desktop.Idle(350);
-                        pointer=Cursor.Position;
-                    }
+                    if(!observeOnly)Desktop.RequireStill(pointer,Cursor.Position);
+                    else pointer=Cursor.Position;
                     if(!Desktop.InFront(operatorWindow))throw new InteractionChangedException("Focus changed while planning.");
                     if(active!=null){
                         if(!active.Alive||!frame!.SameWindow())throw new StaleCapture("View changed while planning. Discarded the plan.");
                         active=Desktop.Refresh(active);Bind(active);
                     }
                     VisualAction[] actions;
+                    string? proposal;
                     try{
-                        actions=VisualAction.ExpandVisit(VisualAction.Parse(reply),active?.App?.IsBrowser==true);
+                        actions=VisualAction.ExpandVisit(VisualAction.Parse(reply,entryProposalAllowed,captureProposalAllowed,transferProposalAllowed,shortTransfer,comparisonScroll,retryTransfer),active?.App?.IsBrowser==true);
+                        if(shortTransfer||retryTransfer)TransferPlan.CheckRoute(request,actions);
+                        if(retryTransfer)TransferPlan.RequireRetry(actions);
+                        reference?.Planned(actions);
+                        // Do not pass proposal text to the executor, study scope, or action history.
+                        proposal=actions[^1].Proposal;
+                        if(proposal!=null)actions[^1]=actions[^1] with{Proposal=null};
+                        if(restricted&&unfinished?.Allows(active,originalLiteral,actions)!=true){
+                            if(!budget.RetryInvalid())throw new Handoff("The plan could not preserve the interrupted entry. Check partial work.");
+                            forceImage=true;
+                            Receipt("No input sent. Verify the current field. Only the exact remaining suffix in one type action is allowed. Never repeat a completed entry.");
+                            continue;
+                        }
+                        clickEvidence?.CheckPlan(actions);
+                        if(StudyAllows!=null&&actions.Any(a=>!StudyAllows(a,frame)))throw new Handoff("Action outside study scope.");
                         if(predicted!=null&&predicted!=actions[0])
                             throw new Reobserve("Plan changed during approach. No click or key sent.");
-                        if(actions[0].Op=="verified"&&(review.Draft==null||frame==null))throw new JsonException();
+                        if(actions[0].Op=="verified"&&(draft==null||frame==null))throw new JsonException();
+                        if(captureDraft!=null&&!CaptureReview.Passive(actions)){
+                            forceImage=true;
+                            Receipt("No input sent during screenshot review. Recheck the goal and delivery receipt. Do not repeat the capture.");
+                            continue;
+                        }
+                        if(transferCheck!=null&&!FormReview.Passive(actions))
+                            throw new Handoff("Transfer already sent. Inspect the result without repeating the command.");
+                        entryCheck?.RequirePassive(actions);
+                        if(word?.Allows(actions,wordProof!=null)==false){
+                            if(!budget.RetryInvalid())throw new Handoff("Cannot verify the requested word change. No further edits sent.");
+                            forceImage=true;
+                            Receipt(wordProof!=null?"Replacement already made. Review only. Do not repeat it.":
+                                "Select the requested word and occurrence. End the batch with just the exact replacement. Do not erase, paste or submit.");
+                            continue;
+                        }
+                        if(exactRequest?.Allows(actions,enteredLiteral,restricted||desktop.AwaitingEditor)==false){
+                            if(!budget.RetryInvalid())throw new Handoff("Cannot preserve the focused entry without further interaction.");
+                            forceImage=true;
+                            literalGuard?.RejectedPlan(round,attemptedLiteral,actions,exactRequest);
+                            Receipt(enteredLiteral?"Entry already sent. Observe only. No repetition or submission.":
+                                "No input sent. Use only a single exact type in the focused field, or observe. Do not click or submit.");
+                            continue;
+                        }
+                        if(executed==0&&!desktop.AwaitingEditor&&!EntryScope.Matches(requiredEntry,actions)){
+                            if(!budget.RetryInvalid())throw new Handoff("Could not match the complete quoted text. No text sent.");
+                            forceImage=true;
+                            Receipt("The proposed text differs from the requested line. No input sent. Recheck the entire quoted literal including case and spacing.");
+                            continue;
+                        }
+                        if(!review.Allows(actions)){
+                            forceImage=true;
+                            Receipt(ResultReview.RetryNote);
+                            continue;
+                        }
+                        if(finalForm!=null&&!finalForm.Allows(actions)||disputedForm&&!FormReview.Passive(actions)){
+                            forceImage=true;
+                            Receipt("Form review requires observation only. No input sent. Inspect the result without resubmitting.");
+                            continue;
+                        }
                     }
                     catch(JsonException){
+                        behavior?.Trouble(RecoveryCause.InvalidPlan);
+                        if(retryTransfer)throw new Handoff("The second transfer plan was invalid. No input sent.");
                         if(!budget.RetryInvalid())return await ReportLimit("Stopped after repeated invalid plans. No further input sent.");
+                        if(shortTransfer){
+                            retryTransfer=true;
+                            forceImage=true;
+                            Receipt(TransferPlan.Guidance(request,true));
+                            continue;
+                        }
                         Receipt("Invalid batch. No command committed. Choose ONE command in a JSON array. Check the allowed keys, field names and numeric ranges.");continue;
+                    }
+                    if(actions[0].Op is ("done" or "verified")&&
+                       literalGuard?.BeforeReply(enteredLiteral,attemptedLiteral,round,actions[0],exactRequest) is {} needed){
+                        forceImage=true;
+                        review.Continued();reviewCheck=null;
+                        Receipt(needed);
+                        continue;
+                    }
+                    // Do not turn a missing input into a draft the planner can
+                    // approve. A correction gets a new shared view, never a
+                    // replay of an earlier action, point or speculative approach.
+                    if(actions[0].Op is ("done" or "verified")&&clickEvidence is {Delivered:false}&&
+                       !ResultReview.CheckStart(round,auto,observeOnly,permitScreen,frame!=null,resume)){
+                        bool canRecheck=auto&&!observeOnly&&!resume&&!restricted&&permitScreen&&
+                            frame!=null&&!review.Disputed&&entryCheck==null&&finalForm==null&&transferCheck==null&&
+                            desktop.PendingInsertion==null&&round<RecoveryBudget.Decisions-2;
+                        bool findings=canRecheck&&mode.IsTerra()&&!restarted&&active!=null&&frame is {Host:null}&&
+                            images.Length==1&&images[0]==frame.Jpeg&&desktop.Hidden.Length==0&&!AccessGate.Stuck(active.Pid)&&
+                            !requireImage&&!desktop.AwaitingEditor&&formResultOwner==null&&draft==null&&
+                            SelectionFindings.Requested(request);
+                        if(SelectionFindings.Candidate(clickEvidence,actions[0],
+                            findings&&findingsRound==round&&active==findingsOwner) is {} candidate){
+                            // This is terminal even on stale data, cancellation or a lost
+                            // connection. Never restart the action loop to salvage figures.
+                            Activity="Reviewing";
+                            try{
+                                void Guard(){
+                                    ct.ThrowIfCancellationRequested();
+                                    Desktop.RequireStill(pointer,Cursor.Position);
+                                    if(!Desktop.InFront(operatorWindow)||!frame!.SameWindow()||!active!.Alive||
+                                       desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid)||
+                                       Desktop.Refresh(active)!=findingsOwner)throw new Handoff(ClickReceipt.Missing);
+                                }
+                                async Task<Frame> Capture(){
+                                    Guard();
+                                    var image=await desktop.Look(active!);
+                                    Guard();
+                                    return image;
+                                }
+                                async Task<string> Inspect(string query,byte[] image,CancellationToken token){
+                                    Guard();
+                                    decisions++;
+                                    long started=InteractionTiming.Now;
+                                    try{return await model.AskIsolated(VisualAction.Instructions,query,[image],token);}
+                                    finally{desktop.Metrics.Record("findings-review",started);}
+                                }
+                                var result=await candidate.Check(request,frame!,Capture,Inspect,ct);
+                                Guard();
+                                return Finish(result);
+                            }catch(OperatorIntervention){throw;}
+                            catch(Exception e)when(e is StaleCapture or Reobserve or TimeoutException or IOException or InvalidOperationException or JsonException){
+                                ct.ThrowIfCancellationRequested();
+                                throw new Handoff(ClickReceipt.Missing);
+                            }
+                        }
+                        if(clickEvidence.Withhold(actions[0],canRecheck)){
+                            review.Continued();reviewCheck=null;forceImage=true;
+                            if(findings){findingsRound=round+1;findingsOwner=active;}
+                            Receipt(ClickReceipt.Reminder+(findings?SelectionFindings.Offer:""));
+                            continue;
+                        }
+                    }
+                    if(requireImage&&!imageConfirmed&&actions[0].Op is ("done" or "verified")){
+                        if(delivered||review.Disputed||finalForm!=null||entryCheck!=null||wordProof!=null)
+                            throw new Handoff(CaptureDelivery.Missing);
+                        var reminder=delivery.BeforeAnswer(imageConfirmed,clip!=null);
+                        review.Continued();reviewCheck=null;forceImage=true;
+                        Receipt(reminder!);
+                        continue;
+                    }
+                    bool conditional=desktop.AwaitingEditor;
+                    if(conditional){
+                        Activity="Checking interrupted entry";
+                        if(active==null||frame==null)throw new Handoff("The original editor is unavailable. Inspect the partial entry.");
+                        if(!await desktop.ConfirmReturn(active,frame,actions,Receipt)){
+                            forceImage=true;
+                            Receipt("Discarded the conditional plan without input. Inspect a fresh view and check the partial entry.");
+                            continue;
+                        }
+                        desktop.Metrics.Record("return-planned",planStart,planComplete);
+                        Receipt("Conditional suffix confirmed against the enabled editor.");
                     }
                     if(unchangedReview&&actions.Any(a=>!a.Read)){
                         review.Continued();
@@ -409,11 +920,114 @@ internal sealed class VisionSession(Provider mode):IDisposable
                     }
                     if(actions.Any(a=>!a.Read)&&(observeOnly||!permitScreen))
                         throw new Handoff("Observation only. No changes made.");
+                    if(review.Draft!=null&&active==null)
+                        throw new Handoff("The view used to draft the answer is no longer available.");
                     Frame? checkedAfterPlan=null;
+                    bool checkResult=formResultOwner!=null&&actions[0].Op is ("verified" or "done");
+                    if(checkResult&&(active==null||active!=formResultOwner||frame==null))
+                        throw new Handoff("Form result window changed. Inspect the submission before continuing.");
                     if(active!=null){
                         if(!frame!.SameWindow())throw new StaleCapture("View changed before action.");
-                        // Navigation shortcuts and finished answers survive an advert or a repaint.
-                        if(actions[0].Op=="done"&&review.Draft==null)checkedAfterPlan=await desktop.Look(active,check:false);
+                        if(reference?.Leaving(actions[0])==true){
+                            // A one-digit change can be invisible to the ordinary
+                            // layout check. Verify the view before leaving it.
+                            // Do not put feed shutdown between this check and the switch.
+                            if(actions[0].Op is "open" or "switch")await Release();
+                            ct.ThrowIfCancellationRequested();
+                            long began=InteractionTiming.Now;
+                            var fresh=await desktop.Look(active);
+                            desktop.Metrics.Record("reference-confirm",began);
+                            ct.ThrowIfCancellationRequested();
+                            if(Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)||!fresh.SameWindow())
+                                throw new OperatorIntervention("Reference check interrupted.");
+                            var now=Desktop.Refresh(active);
+                            async Task<Frame> RecheckSource(){
+                                var last=await desktop.Look(active);
+                                if(Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)||!last.SameWindow()||
+                                   now!=Desktop.Refresh(active)||desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid))
+                                    throw new Handoff("Reference changed during clock verification. Inspect the source.");
+                                return last;
+                            }
+                            bool tickEligible=sourceClock&&actions is [{Op:"switch",Slot:int to}]&&slot!=null&&
+                                to!=slot&&to<=slots.Count&&slots[to-1].Valid&&desktop.Hidden.Length==0&&!AccessGate.Stuck(active.Pid);
+                            var mark=InteractionTiming.Now;
+                            bool ready=await reference.CheckSource(shownOwner!,frame,now,fresh,actions[0],tickEligible,
+                                Stopwatch.GetElapsedTime(planStart).TotalSeconds,RecheckSource,ct);
+                            desktop.Metrics.Record("reference-compare",mark);
+                            ct.ThrowIfCancellationRequested();
+                            if(!ready){
+                                behavior?.ReferenceChanged(shownOwner!);
+                                review.Continued();reviewCheck=null;lastShared=null;forceImage=true;
+                                Receipt(ReferenceReview.Changed);
+                                continue;
+                            }
+                        }else if(checkResult){
+                            // A final answer must still match the view used to confirm it.
+                            var checkStart=InteractionTiming.Now;
+                            bool masked=desktop.Hidden.Length!=0;
+                            var fresh=await desktop.Look(active);
+                            desktop.Metrics.Record("form-confirm",checkStart);
+                            ct.ThrowIfCancellationRequested();
+                            if(Cursor.Position!=pointer)throw new OperatorIntervention("Pointer moved during the form check.");
+                            if(masked||desktop.Hidden.Length!=0||frame.Host!=null||fresh.Host!=null)
+                                throw new Handoff("Cannot verify the full form result. Inspect the submission before continuing.");
+                            var ownerNow=Desktop.Refresh(active);
+                            bool valid=formReview!=null?formReview.Confirm(ownerNow,frame,fresh,false):
+                                FormReview.Current(formResultOwner!,ownerNow,frame,fresh,false);
+                            if(!fresh.SameWindow()||!valid){
+                                disputedForm=true;
+                                review.Continued();reviewCheck=null;forceImage=true;
+                                if(!budget.RetryControl())throw new Handoff("Form result unstable. Inspect without resubmitting.");
+                                Receipt("Form result changed during verification. Inspect again without resubmitting.");
+                                continue;
+                            }
+                            checkedAfterPlan=fresh;
+                        }else if((robot||human!=null)&&review.Final(actions[0].Op)){
+                            long began=InteractionTiming.Now;
+                            void CheckOwner(){
+                                if(Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)||!active.Valid||
+                                   desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid))
+                                    throw new Handoff("Entry review interrupted. Inspect the original editor.");
+                            }
+                            var fresh=transferCheck!=null?
+                                await transferCheck.CheckView(()=>desktop.ConfirmTransfer(transferCheck,active,pointer),
+                                    ()=>desktop.Look(active),frame,ct):
+                                entryCheck==null?await desktop.Look(active):
+                                await entryCheck.Binding.ConfirmView(()=>desktop.CheckEntryProof(entryCheck.Binding,active),
+                                    ()=>desktop.Look(active),CheckOwner,ct);
+                            desktop.Metrics.Record("answer-confirm",began);
+                            ct.ThrowIfCancellationRequested();
+                            if(Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)||!fresh.SameWindow())
+                                throw new Handoff("Input or focus changed during final review. Inspect the result.");
+                            var now=Desktop.Refresh(active);
+                            if(captureDraft!=null&&(now!=selected!.Owner||desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid)))
+                                throw new Handoff("Screenshot source changed during review. Inspect the delivered result.");
+                            if(entryCheck!=null&&!entryCheck.Binding.Confirm(now,frame,fresh,true,
+                               desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid)))
+                                throw new Handoff("Text or view changed during verification. Inspect the entry.");
+                            async Task<Frame> CheckClock(){
+                                var last=await desktop.Look(active);
+                                if(Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)||!last.SameWindow()||
+                                    now!=Desktop.Refresh(active)||desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid))
+                                    throw new Handoff("Destination changed during final confirmation. Check the current result.");
+                                return last;
+                            }
+                            long compare=InteractionTiming.Now;
+                            bool confirmed=await review.ConfirmAnswer(shownOwner!,frame,now,fresh,actions[0],
+                                clockEligible&&desktop.Hidden.Length==0&&!AccessGate.Stuck(active.Pid),
+                                Stopwatch.GetElapsedTime(planStart).TotalSeconds,CheckClock,ct);
+                            desktop.Metrics.Record("answer-compare",compare);
+                            ct.ThrowIfCancellationRequested();
+                            if(confirmed&&actions[0].IncidentalClock&&!ResultReview.SameFrame(frame,fresh))
+                                log("Final review / isolated clock change confirmed locally.");
+                            if(!confirmed){
+                                reviewCheck=null;lastShared=null;forceImage=true;
+                                behavior?.Trouble(RecoveryCause.Layout);
+                                Receipt(ResultReview.RetryNote);
+                                continue;
+                            }
+                            if(transferCheck!=null)cut.Reviewed();
+                        }else if(actions[0].Op=="done"&&review.Draft==null)checkedAfterPlan=await desktop.Look(active,check:false);
                         else if(!actions[0].Pointer&&!LayoutFree(actions[0])){
                             // WGC is local validation only. Never use its pixels as new model evidence.
                             bool live=video==VideoMode.Hybrid&&actions[0].Op is ("key" or "type");
@@ -422,29 +1036,104 @@ internal sealed class VisionSession(Provider mode):IDisposable
                             if(!Desktop.Stable(frame,fresh,actions[0]))throw new Reobserve("Layout changed while planning.");
                         }
                     }
+                    if(desktop.PendingInsertion!=null&&actions[0].Op is ("verified" or "done" or "highlight" or "tint"))
+                        await desktop.ConfirmInsertion(active,pointer);
+                    if(wordProof!=null&&actions[0].Op is ("verified" or "done"))
+                        await desktop.ConfirmWord(wordProof,active,pointer);
+                    if(checkResult&&FormFollowup.Missing(firstPress,frame,actions,draft)){
+                        pausedForm=formResultOwner;
+                        finalForm??=new FormFollowup(formResultOwner!);
+                        finalForm.More(formCandidate,frame!,[new("see")]);
+                        forceImage=true;
+                        Receipt(FormFollowup.MissingNote);
+                        continue;
+                    }
                     log($"Decision {decisions}   ·   {actions.Length} actions   ·   {model.Meter.Last.Total:N0} tokens");
-                    if(actions[0].Op=="verified")return Finish(review.Draft!);
+                    if(actions[0].Op=="verified"){
+                        if(entryCheck!=null)log("Confirmed the exact field value and stable post-entry view.");
+                        if(formReview!=null)log("Confirmed the proposed result against a stable post-click view.");
+                        behavior?.Reviewed();
+                        return Finish(word!=null&&wordProof==null?WordRequest.Unconfirmed:draft!);
+                    }
                     if(actions[0].Op=="done"){
                         if(ResultReview.CheckStart(round,auto,observeOnly,permitScreen,frame!=null,resume)){
                             Receipt("No action attempted yet. If the request needs research or computer work, start with an available launcher now. Use safe assumptions. If the user only needs a direct answer, prior evidence suffices or interaction is inappropriate, return done.");
                             continue;
                         }
-                        if(!review.Defer(actions[0].Value!,frame!=null,round,frame))return Finish(actions[0].Value!);
+                        if(!review.Defer(actions[0].Value!,frame!=null,round,frame)){
+                            if(transferCheck!=null&&!review.Final("done"))
+                                throw new Handoff("No time left to confirm the transfer. Check both fields.");
+                            if(entryCheck!=null&&!review.Final("done"))
+                                throw new Handoff("No time left to verify the entry. Check the original editor.");
+                            return Finish(word!=null&&wordProof==null?WordRequest.Unconfirmed:actions[0].Value!);
+                        }
                         reviewCheck=checkedAfterPlan;
-                        Receipt(executed==0&&auto&&!observeOnly?
+                        Receipt(review.Disputed?"Check the replacement answer against this view. Observation only. No further input.":executed==0&&auto&&!observeOnly?
                             "Nothing has been done on the computer yet. If the goal asks for work or current information, start it now with an available launcher. Never report failure before trying. Finish only if the visible evidence already answers the goal.":
                             "Verify the proposed answer against fresh evidence. Correct errors or continue looking for missing evidence.");
                         continue;
                     }
+                    if(finalForm!=null&&formCandidate!=null&&frame!=null&&!disputedForm){
+                        finalForm.More(formCandidate,frame,actions);
+                        forceImage=true;
+                    }
                     review.Continued();
                     bool launchAddress=false;
+                    long? entryStart=null;
+                    int directLead=!resume&&draft==null&&active!=null&&frame!=null&&approach==null&&
+                        !desktop.AwaitingEditor&&!preserveOthers&&planComplete>planStart
+                        ?InputPacing.DirectLead(human,request,actions,(int)Stopwatch.GetElapsedTime(planStart,planComplete).TotalMilliseconds):0;
+                    EntryProof? entryProof=null;
+                    Desktop.FormEntry? form=null;
+                    if(active?.App?.IsBrowser==true&&frame!=null&&(human!=null||robot)&&Desktop.FormSequence(actions)){
+                        form=await desktop.BindForm(active,frame,actions);
+                        if(form==null){
+                            // Do not carry a later click across an unverified edit.
+                            actions=actions[..1];
+                            Receipt("Cannot bind both form controls. Recheck after focusing the field.");
+                        }
+                    }
+                    var wordPair=Desktop.WordPair.Plan(word,active,actions,
+                        !auto||resume||conditional||restricted||observeOnly||wordProof!=null||active!=wordOwner||
+                        frame is not {Host:null}||desktop.Hidden.Length!=0||desktop.AwaitingEditor||detail!=null||
+                        form!=null||finalForm!=null||review.Disputed||entryCheck!=null||draft!=null);
                     known=Desktop.OpenWindows();
                     ours=false;
+                    TextReview.Site? transferSource=null;
+                    // Optional reply wording must never control destination safety.
+                    var batchTransfer=TransferPlan.ForBatch(actions,
+                        shortTransfer||retryTransfer?transferOrigin:null);
+                    bool skipPosition=false;
+                    if(batchTransfer!=null){
+                        if(active==null||frame==null)throw new Handoff("No visible transfer window. No command sent.");
+                        await desktop.BindTransfer(batchTransfer,active,frame,actions,pointer);
+                        retryTransfer=false;
+                    }
+                    using var timedForm=desktop.MeasureForm(form!=null);
+                    WheelTrail? nextTrail=null;
                     for(int i=0;i<actions.Length;i++){
                         var a=actions[i];
+                        var releasedBeforeEntry=entryStart;
+                        entryStart=null;
+                        Activity=ActivityFor(a.Op);
                         ct.ThrowIfCancellationRequested();
                         if(!Desktop.InFront(operatorWindow)||Cursor.Position!=pointer)throw new InteractionChangedException("Input interrupted.");
                         if(a.Op=="see"){forceImage=true;break;}
+                        if(i>0&&reference?.Leaving(a)==true){
+                            // Never compare a post-action view to pre-action pixels
+                            // or carry a stale reading over to a different window.
+                            forceImage=true;
+                            Receipt(ReferenceReview.AfterAction);
+                            break;
+                        }
+                        if(active!=null&&i+1<actions.Length&&a.Op=="key"&&
+                           await desktop.RedundantEnd(active,a,actions[i+1])){
+                            // The planned End did not move either hand. Retain just
+                            // this batch's pending refocus time for the verified suffix.
+                            entryStart=releasedBeforeEntry;
+                            Receipt("Verified the existing insertion point. No End key needed.");
+                            continue;
+                        }
                         if(preserveOthers&&active?.App?.LocalEditor==true&&a.Op=="key"&&
                            string.Equals(a.Value,"ctrl+a",StringComparison.OrdinalIgnoreCase))
                             throw new Reobserve("Select only the requested part. Keep all unrelated content intact.");
@@ -463,9 +1152,12 @@ internal sealed class VisionSession(Provider mode):IDisposable
                         }
                         if(!a.Read&&executed>=RecoveryBudget.Actions)return await ReportLimit("Action limit reached. Check partial results.");
                         if(!a.Read&&first<0)first=clock.ElapsedMilliseconds;
+                        var priorInsertion=desktop.PendingInsertion;
+                        if(priorInsertion!=null&&!a.Read)await desktop.ConfirmInsertion(active,pointer);
                         if(a.Op is "open" or "switch"){
                             await Release();
                             if(a.Op=="open"){
+                                if(StudyWindows!=null||StudyWindow!=0)throw new Handoff("Study cannot launch applications.");
                                 var app=AppSpec.ByName(a.Value)!;
                                 if(!launchers.Contains(app.Name))throw new Reobserve("Launcher unavailable.");
                                 if(app.Name=="Microsoft Store"&&!InputRules.Software(request))
@@ -473,7 +1165,7 @@ internal sealed class VisionSession(Provider mode):IDisposable
                                 if(repeated.ContainsKey("open:"+app.Name))throw new Reobserve("Already launched. Use an existing slot.");
                                 nint h;
                                 try{h=await desktop.OpenApp(app,operatorWindow);}
-                                catch(InvalidOperationException e)when(e is not (InteractionChangedException or ControlLostException)){
+                                catch(InvalidOperationException e)when(e is not InteractionChangedException){
                                     repeated["open:"+app.Name]=1;
                                     throw new Reobserve(app.Name+" could not be opened. Use another available program, or finish the rest and say so.");
                                 }
@@ -482,11 +1174,15 @@ internal sealed class VisionSession(Provider mode):IDisposable
                             }else{
                                 if(a.Slot!.Value>slots.Count||!slots[a.Slot.Value-1].Valid)throw new Reobserve("Slot unavailable.");
                                 active=slots[a.Slot.Value-1];
+                                RequireScope(active);
                                 await desktop.Activate(active);
+                                reference?.Switched();
                             }
+                            desktop.AfterInsertion(priorInsertion);
                             operatorWindow=active.Window;
                             Receipt($"{a.Op}   ·   {active.Hint}   ·   slot {Bind(active)}   ·   {clock.Elapsed.TotalSeconds:F2} s");
                             executed++;budget.Completed(a.Op);
+                            behavior?.Acted(a,default);
                             if(i!=0||!desktop.NewWindow||active.App?.IsBrowser!=true||!InputPacing.LaunchAddress(actions))break;
                             // No blind pointer steps or unrestricted text after a launch. Verify
                             // a fresh normal browser window and the real address field first.
@@ -508,50 +1204,178 @@ internal sealed class VisionSession(Provider mode):IDisposable
                             Receipt($"Guide   ·   {note.Target}   ·   {note.Background?.Name??"default"}");
                             return Finish(note.Message);
                         }
-                        if(a.Op is "capture" or "zoom"){
-                            var box=Geometry.Zone(frame,a.Box)!.Value;
-                            var region=await desktop.Look(active,box);
-                            if(a.Op=="zoom"){detail=region;detailContext=active;Receipt("Inspect enlarged detail and full view.");break;}
-                            if(clip!=null||pasted||!InputRules.Capture(request))throw new Handoff("No capture authorized.");
-                            using var bitmap=new Bitmap(new MemoryStream(region.Jpeg));
-                            clip=new Bitmap(bitmap);Receipt($"Captured   ·   {clip.Width} × {clip.Height}");
-                            if(!InputRules.Paste(request)){
-                                Clipboard.SetImage(clip);clip.Dispose();clip=null;pasted=uncertainPaste=true;
-                                Receipt("Copied capture to clipboard.");
+                        if(a.Op=="zoom"){
+                            detail=await desktop.Look(active,Geometry.Zone(frame,a.Box)!.Value);
+                            detailContext=active;Receipt("Inspect enlarged detail and full view.");break;
+                        }
+                        if(a.Op=="capture"){
+                            if(clip!=null||delivered||delivery.Target==CaptureTarget.None)throw new Handoff("No capture authorized.");
+                            var started=InteractionTiming.Now;
+                            delivery.Begin();
+                            clip=await desktop.SelectRegion(active,frame,a,request);
+                            pointer=Cursor.Position;
+                            executed++;budget.Completed(a.Op);
+                            behavior?.Acted(a,frame.ImageSize);
+                            desktop.Metrics.Record(a.Op,started);
+                            Receipt($"Captured   ·   {clip.Width} × {clip.Height}");
+                            if(delivery.Target!=CaptureTarget.Paste)imageConsumed=true;
+                            Receipt(delivery.Deliver(clip,ct));
+                            if(delivery.Target!=CaptureTarget.Paste){
+                                clip.Dispose();clip=null;delivered=imageConfirmed=true;
+                                if(captureProposalAllowed&&proposal!=null){
+                                    pendingCapture=new(active,frame,proposal);
+                                    forceImage=true;
+                                }
                             }
+                            break;
+                        }
+                        if(a.Op=="paste"&&(delivery.Target!=CaptureTarget.Paste||clip==null||delivered))throw new Handoff("No pending image transfer.");
+                        if(!active.Alive||!frame.SameWindow())throw new Reobserve("Window changed before action.");
+                        // Click-to-key pacing has already elapsed. A placement that
+                        // needs no input contributes no keystroke or second delay.
+                        // Retain the full plan for the paste and final review.
+                        if(skipPosition&&i==2){
+                            Receipt("Skipped a redundant positioning key. Paste still requires verification.");
                             continue;
                         }
-                        if(a.Op=="paste"&&(!InputRules.Paste(request)||clip==null||pasted))throw new Handoff("No pending image transfer.");
-                        if(!active.Alive||!frame.SameWindow())throw new Reobserve("Window changed before action.");
                         // A later pointer action still has to match its original image. Hands.Pointer
                         // compares the whole layout and the exact next target during approach.
-                        if(a.Op=="paste")uncertainPaste=true;
                         var stamp=InteractionTiming.Now;
                         if(lastDispatch>0)desktop.Metrics.Record("action-gap",lastDispatch,stamp);
                         lastDispatch=stamp;
                         ours=true;
-                        if(a.Pointer)await desktop.Pointer(active,frame,a,video==VideoMode.Hybrid);
-                        else await desktop.Keyboard(active,a,clip,a.Op=="type"&&(launchAddress||
-                            active.App?.IsBrowser==true&&InputPacing.AddressSequence(actions,i-1)));
-                        if(a.Op=="paste"){clip!.Dispose();clip=null;pasted=true;}
+                        if(a.Op=="type")attemptedLiteral=true;
+                        using var write=desktop.TrackWrite(active,a,limit=>{
+                            unfinished=limit;
+                            uncertainCommand=a.ChangeKey!=0||word!=null;
+                            behavior?.InterruptedWrite(limit.Owner);
+                        },batchTransfer?.IsCut==true?cut:null);
+                        var scan=comparisonScroll&&a is {Op:"scroll",ReadAhead:true}&&
+                            behavior?.Reversing(Math.Sign(a.Amount!.Value))!=true?new ScanPair(active,frame):null;
+                        if(a.Pointer){
+                            if(form!=null&&i==2){
+                                form.OnFinalCommit=()=>{
+                                    priorPress=desktop.LastFormPress=new(form.Owner,form.Editor,form.Button);
+                                    if(proposal==null)return;
+                                    pausedForm=formResultOwner=form.Owner;
+                                    finalForm=new FormFollowup(form.Owner);
+                                };
+                            }
+                            var trail=comparisonScroll&&actions.Length==1&&a.Op=="scroll"?
+                                previousTrail??new WheelTrail():null;
+                            await desktop.Pointer(active,frame,a,video==VideoMode.Hybrid,conditional&&i==0,form,i==2,wordPair,batchTransfer,scan,
+                                i==0&&approach is {IsCompletedSuccessfully:true}?approach.Result:null,trail);
+                            if(trail is {Count:>1})nextTrail=trail;
+                            if(form!=null&&i==2)desktop.Metrics.Record("form-click",stamp);
+                        }
+                        else if(a.Op=="paste"){
+                            // Consume the image before dispatch. Even an interrupted
+                            // shortcut must never lead to an automatic second paste.
+                            imageConsumed=delivered=true;
+                            using var pending=clip!;
+                            clip=null;
+                            try{await desktop.Keyboard(active,a,pending);}
+                            catch(Exception failure)when(failure is Reobserve or Handoff or StaleCapture){
+                                throw new Handoff($"Image insertion unconfirmed. {failure.Message} Check the draft before retrying.");
+                            }
+                            imageConfirmed=true;
+                            Receipt(desktop.PasteTextChecked
+                                ?"One exact image visible. Surrounding text retained. Check placement and formatting."
+                                :desktop.PasteNeighborsChecked
+                                ?"One exact image visible. Text near the insertion point retained. Check the rest of the draft and formatting."
+                                :"One exact image visible. Text not independently verified. Check placement and neighboring content.");
+                            forceImage=true;
+                        }else await desktop.Keyboard(active,a,null,a.Op=="type"&&(launchAddress||
+                            active.App?.IsBrowser==true&&InputPacing.AddressSequence(actions,i-1)),releasedBeforeEntry,conditional,form,directLead,
+                            entryProposalAllowed&&actions.Length==1?proof=>entryProof=proof:null,wordPair,
+                            batchTransfer??(executed==0&&a.Op=="key"&&a.Value?.ToLowerInvariant() is ("ctrl+c" or "ctrl+x")?transferOrigin:null));
+                        if(priorInsertion!=null&&a.Op is not ("move" or "scroll"))desktop.AfterInsertion(priorInsertion);
+                        if(write!=null){
+                            var complete=write.Complete();
+                            if(a.Op=="type")enteredLiteral=true;
+                            if(write.Recovered){
+                                behavior?.ResolvedWrite(active);
+                                unfinished=complete;
+                                restricted=restricted&&originalLiteral!=null;
+                            }else if(complete!=null)unfinished=complete;
+                        }
+                        if(entryProof!=null&&a.Op=="type"){
+                            var pendingEntry=EntryReview.Bind(request,actions,proposal,entryProof,active,frame,
+                                !entryProposalAllowed||conditional||desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid));
+                            if(pendingEntry!=null){
+                                entryCheck=new EntryCheck(pendingEntry);
+                                forceImage=true;
+                            }
+                        }
+                        if(a.Op=="key"&&desktop.TextTransferNote is {} transferNote){
+                            Receipt(transferNote);
+                            if(batchTransfer?.IsCut==true)cut.Confirmed(a.ChangeKey);
+                            if(batchTransfer!=null||transferProposalAllowed&&proposal!=null&&TextReview.Batch(actions)){
+                                if(i==0){
+                                    transferSource=desktop.LastTransferSite;
+                                    transferInFlight=batchTransfer!=null;
+                                }
+                                if(i==actions.Length-1){
+                                    transferCheck=TextReview.Bind(actions,proposal,transferSource,desktop.LastTransferSite,
+                                        frame,conditional||desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid));
+                                    if(transferInFlight&&transferCheck==null)throw new Handoff("Inspect the transfer. No automatic retry.");
+                                    transferInFlight=false;
+                                    firstTransferView=transferCheck!=null;
+                                    forceImage=true;
+                                }
+                            }
+                        }
+                        if(a.Op=="type"&&word!=null){
+                            wordProof=desktop.WordResult??throw new Handoff("The word replacement could not be confirmed.");
+                            forceImage=true;
+                            Receipt("Word replaced. Text on both sides checked. Inspect the final view without further input.");
+                        }
+                        if(a.Op=="type")priorPress=desktop.LastFormPress=null;
                         if(a.Pointer)pointer=Cursor.Position;
-                        executed++;budget.Completed(a.Op);
+                        if(a.Op=="scroll"){
+                            a=a with{Amount=desktop.WheelSent};
+                            if(desktop.WheelStop!=null)Receipt(desktop.WheelStop);
+                        }
+                        if(!a.Read&&finalForm==null)formResultOwner=null;
+                        executed++;
+                        if(a.Op!="scroll"||a.Amount!=0){
+                            budget.Completed(a.Op);
+                            behavior?.Acted(a,frame.ImageSize);
+                        }
                         desktop.Metrics.Record(a.Op,stamp);
                         if(a.ReadAhead)log("Paired reading requested");
                         string extra=a.Op switch{
                             "key"=>a.Value!, "type"=>a.Value!.Length+" chars", "scroll"=>a.Amount+" ticks", _=>""
                         };
                         Receipt($"{executed}   ·   {a.Op} {extra}   ·   {clock.Elapsed.TotalSeconds:F2} s");
-                        bool consecutive=i+1<actions.Length&&a.Op=="click"&&actions[i+1].Op=="click";
-                        long sentAt=Environment.TickCount64;
-                        if(a.Op=="scroll"){
-                            await InputPacing.Wheel(pace,sentAt,feed,ct);
-                            if(human!=null)await Task.Delay(human.AfterAction(a),ct);
-                            desktop.Metrics.Record("wheel-ready",stamp);
-                        }else{
-                            await Task.Delay(InputPacing.Delay(a,pace,consecutive),ct);
-                            if(human!=null)await Task.Delay(human.AfterAction(a),ct);
+                        if(a.Op=="click"&&clickEvidence is {Limited:true,Delivered:true}){
+                            Receipt(ClickReceipt.Sent);
+                            forceImage=true;
                         }
+                        long sentAt=Environment.TickCount64;
+                        bool nextWord=i==0&&wordPair?.Selected==true;
+                        if(nextWord)desktop.Metrics.Record("word-selection-verified",stamp);
+                        if(human!=null&&i+1<actions.Length)
+                            entryStart=nextWord?sentAt:InputPacing.EntryStart(a,actions[i+1],sentAt,i+2<actions.Length?actions[i+2]:null);
+                        int preparation=0;
+                        if(entryStart.HasValue&&a.Op=="click"&&desktop.RefocusPreparation>0&&
+                           desktop.PlannedSuffix(actions[i+1].Op=="type"?actions[i+1]:actions.ElementAtOrDefault(i+2))){
+                            // An actual End replaces this start with its own
+                            // release. Skipping it still requires a fresh caret check.
+                            preparation=desktop.RefocusPreparation;
+                            entryStart-=preparation;
+                            desktop.Metrics.Milliseconds("refocus-preparation",preparation);
+                        }
+                        var transition=InteractionTiming.Now;
+                        if(i==1&&transferInFlight&&batchTransfer!=null){
+                            if(batchTransfer.ByTab||actions.Length==3)await desktop.PinTransferLanding(batchTransfer,active,pointer);
+                            else skipPosition=await desktop.PrepareTransferKey(batchTransfer,active,pointer,request,actions[2].Value!,sentAt);
+                        }
+                        VisualAction? following=(nextWord||!a.Boundary)&&i+1<actions.Length?actions[i+1]:null;
+                        if(i==1&&skipPosition)following=actions[3];
+                        await InputPacing.AfterDispatch(pace,human,a,following,sentAt,feed,ct,preparation,entryCheck);
+                        desktop.Metrics.Record("transition",transition);
+                        if(a.Op=="scroll")desktop.Metrics.Record("wheel-ready",stamp);
                         if(!Desktop.InFront(operatorWindow)){
                             if(Cursor.Position==pointer&&Desktop.Successor(active,known,true) is {} next){
                                 active=next;operatorWindow=active.Window;
@@ -560,26 +1384,48 @@ internal sealed class VisionSession(Provider mode):IDisposable
                             }
                             throw new InteractionChangedException("Focus changed. Check partial work.");
                         }
-                        if(a.Boundary||i+1==actions.Length){
+                        if(a.Op=="type"&&wordProof!=null&&i==actions.Length-1)pendingWordReview=true;
+                        if(a.Op=="type"&&desktop.PendingInsertion!=null&&literalGuard!=null){
+                            pendingInline=Desktop.InlineInsertion.Receipt.Bind(exactRequest,actions,
+                                desktop.PendingInsertion,active,frame,focusRestricted||conditional||priorInsertion!=null);
+                            forceImage=true;
+                        }
+                        if((a.Boundary&&!nextWord)||i+1==actions.Length){
                             if(a.Op=="key"&&a.Value=="enter"&&active.App?.LocalEditor==true&&i+1<actions.Length&&
                                actions[i+1].Op=="type"&&active.Alive&&frame.SameWindow())continue;
-                            if(a.Boundary&&a.Op=="key")await Task.Delay(170,ct);
+                            if(!robot&&human==null&&a.Boundary&&a.Op=="key")await Task.Delay(170,ct);
                             if(active.App?.IsBrowser==true&&InputPacing.Navigation(a)){
                                 // An address commit often replaces the tab title twice (URL, then title).
                                 // Give it a short settling window before spending a model turn on a placeholder.
                                 justNavigated=true;
                                 fragment=InputPacing.FragmentBefore(actions,i);
-                                await InputPacing.NavigationReady(active,pointer,sentAt,ct);
+                                if(robot)await InputPacing.ObserveResponse(desktop,active,frame,pointer,ct);
+                                else await InputPacing.NavigationReady(active,pointer,sentAt,ct,feed);
                                 if(a.ReadAhead&&InputPacing.AddressSequence(actions,i-2)&&
                                    Uri.TryCreate(actions[i-1].Value,UriKind.Absolute,out var address)&&address.Scheme=="https")
                                     requestedRead=Desktop.Refresh(active);
                             }else if(active.App?.IsBrowser==true&&a.Op=="click"){
-                                await InputPacing.SettleClick(active,pointer,sentAt,a.ReadAhead||desktop.FollowedLink,ct);
+                                if(robot){
+                                    if(a.ReadAhead||desktop.FollowedLink)await InputPacing.ObserveResponse(desktop,active,frame,pointer,ct);
+                                }else if(finalForm==null||desktop.FollowedLink)await InputPacing.SettleClick(active,pointer,sentAt,a.ReadAhead||desktop.FollowedLink,ct,feed);
                                 var settled=Desktop.Refresh(active);
                                 fragment=false;
                                 justNavigated=settled!=active;
                                 active=settled;Bind(active);
+                                if(i==2&&form!=null&&!desktop.FollowedLink&&settled==form.Owner){
+                                    formResultOwner=settled;
+                                    firstFormView=form.BeforePress;
+                                }
+                                if(i==2&&form!=null&&proposal!=null&&!preserveOthers&&review.Checks==0&&
+                                   !delivered&&clip==null&&!resume&&detail==null){
+                                    finalForm?.Submitted(FormReview.AfterPress(form,proposal,settled,desktop.FollowedLink,desktop.Hidden.Length!=0),sentAt);
+                                    forceImage=true;
+                                }
                                 if(a.ReadAhead&&justNavigated)requestedRead=settled;
+                            }
+                            if(scan is {FirstTicks:>0}&&Math.Abs(desktop.WheelSent)>scan.FirstTicks){
+                                pendingScan=scan;
+                                forceImage=true;
                             }
                             break;
                         }
@@ -595,7 +1441,7 @@ internal sealed class VisionSession(Provider mode):IDisposable
                         if(a.Op=="type"&&(launchAddress||active.App?.IsBrowser==true&&InputPacing.AddressSequence(actions,i-1))){
                             if(!desktop.TypedAddress||!await desktop.AddressReady(active,a.Value!)){
                                 log($"Address read-back differs ({desktop.AddressNote}).");
-                                if(!desktop.TypedAddress||!await desktop.StillInAddress(active,desktop.TypedInto))
+                                if(robot||behavior!=null||!desktop.TypedAddress||!await desktop.StillInAddress(active,desktop.TypedInto))
                                     throw new Reobserve("Inspect the typed address before navigating.");
                                 // Remove any appended suggestion, then open what was typed.
                                 await desktop.Keyboard(active,new("key","delete"),null);
@@ -610,7 +1456,12 @@ internal sealed class VisionSession(Provider mode):IDisposable
                                 throw new Reobserve("Screen changed during batch.");
                         }
                     }
+                    pendingTrail=nextTrail;
                 }catch(StaleCapture ex)when(active!=null){
+                    if(word!=null)throw new Handoff("Editor view changed. Inspect the selection and any partial replacement.");
+                    if(transferInFlight||uncertainCommand||finalForm!=null)throw new Handoff("The original view changed. Check the result before another request.");
+                    if(review.Disputed||entryCheck!=null||transferCheck!=null)throw new Handoff("Review window changed. Check the current result.");
+                    behavior?.Trouble(RecoveryCause.Layout);
                     // This path only reacquires evidence. Action receipts and paste state survive.
                     detail=null;detailContext=null;
                     await Release();
@@ -619,8 +1470,15 @@ internal sealed class VisionSession(Provider mode):IDisposable
                     if(!retry)return await ReportLimit("Window unstable for nine checks without progress. Partial results only.");
                     Receipt("Reobserve   \u00b7   "+ex.Message);
                     recover=true;
+                }catch(OperatorIntervention){
+                    behavior?.Trouble(RecoveryCause.Interrupted);
+                    throw;
                 }catch(InteractionChangedException ex){
-                    // A moved mouse or a new window interrupts the step, not the task.
+                    Desktop.RequireStill(pointer,Cursor.Position);
+                    if(transferInFlight||uncertainCommand||transferCheck!=null||word!=null||finalForm!=null||review.Disputed||entryCheck!=null)throw new Handoff("Review interrupted. Check the current result.");
+                    behavior?.Trouble(RecoveryCause.Interrupted);
+                    if(desktop.AwaitingEditor)return Finish("Interrupted during entry review. Inspect the partial text before continuing.");
+                    // A passive focus change can reveal an owned dialog.
                     ct.ThrowIfCancellationRequested();
                     detail=null;detailContext=null;requestedRead=null;reviewCheck=null;
                     await Release();
@@ -628,6 +1486,7 @@ internal sealed class VisionSession(Provider mode):IDisposable
                     Receipt("Interrupted   ·   "+ex.Message+" Check for partial input before continuing.");
                     handback=true;
                 }catch(ModelLost ex){
+                    behavior?.Trouble(RecoveryCause.Connection);
                     ct.ThrowIfCancellationRequested();
                     if(restarted||!model.Restart(lifetime.Token))
                         throw new InvalidOperationException(ex.Message,ex);
@@ -635,15 +1494,38 @@ internal sealed class VisionSession(Provider mode):IDisposable
                     lastShared=null;reviewCheck=null;review.Continued();
                     Receipt("Model connection restarted. Earlier images are unavailable. Continue from the current screen and these receipts.");
                 }catch(Reobserve ex){
+                    if(transferInFlight||uncertainCommand||transferCheck!=null)throw new Handoff("The edit or transfer may have been delivered. Check the result. No retry sent.");
+                    behavior?.Trouble(RecoveryCause.Control);
+                    forceImage|=behavior!=null;
                     if(!budget.RetryControl())return await ReportLimit("Repeated checks without progress. "+ex.Message);
                     Receipt("Recheck   ·   "+ex.Message);
-                    await Task.Delay(210,ct);
+                    Activity="Rechecking";
+                    bool prepare=word==null&&finalForm==null&&entryCheck==null&&!review.Disputed&&auto&&!observeOnly&&permitScreen&&(robot||human!=null)&&
+                        review.Draft==null&&detail==null&&clip==null;
+                    if(active!=null&&await desktop.ReviewPausedEntry(active,prepare) is {} reviewEntry){
+                        Receipt(reviewEntry);
+                        forceImage=true;
+                    }
+                    else if(!robot)await Task.Delay(210,ct);
                 }
             }
             return await ReportLimit("Decision limit reached. Partial results only.");
         }catch(Handoff ex){return Finish(ex.Message);}
         finally{
-            clip?.Dispose();await Release();
+            // Pauses, takeover and cancellation can bypass Finish(). Never
+            // offer Resume for an interrupted destructive transfer.
+            CutNotice=cut.Notice;
+            if(CutNotice!=null)PausedRequest=null;
+            Activity="Finishing";
+            behavior?.Target?.Forget();
+            try{desktop.ReleaseDevice();}finally{
+                clip?.Dispose();
+                try{if(!desktop.Transfers.Finish())log("Clipboard busy. Temporary image may remain.");}
+                finally{await Release();}
+            }
+            if(behavior!=null)log($"Session / request {behavior.Requests}, task {behavior.Intent}, load {behavior.Load}, layouts {behavior.Stored}, recovery {behavior.Cause}");
+            if(behavior?.Target is {} targetClock)
+                log($"Human target {targetSeconds} s   ·   elapsed {clock.Elapsed.TotalSeconds:F1} s   ·   {targetClock.NewWords} estimated new prose words in {targetClock.ReadViews} views   ·   {targetClock.Fallbacks} unavailable reads   ·   {targetClock.CalibratedViews} views paced using scroll progress");
             log($"Run   ·   {decisions} decisions   ·   {executed} actions   ·   {budget.RecheckTotal} rechecks, {budget.StaleTotal} stale views, {budget.HandbackTotal} interruptions, {desktop.BlindSteps} unread   ·   first dispatch {(first<0?"n/a":first+" ms")}");
         }
     }

@@ -120,6 +120,57 @@ internal sealed class FlightButton:Button
     }
 }
 
+// Keep the native popup, keyboard navigation and accessibility tree.
+internal sealed class FlightPicker:ComboBox
+{
+    public FlightPicker(){
+        DropDownStyle=ComboBoxStyle.DropDownList;
+        if(SystemInformation.HighContrast)return;
+        DrawMode=DrawMode.OwnerDrawFixed;
+        FlatStyle=FlatStyle.Flat;
+        Font=Flight.Face(10,true);
+        BackColor=Flight.Base;ForeColor=Flight.Ink;
+        SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer,true);
+        ItemHeight=Font.Height+8;
+        SelectedIndexChanged+=(_,_)=>Invalidate();
+        DropDown+=(_,_)=>Invalidate();
+        DropDownClosed+=(_,_)=>Invalidate();
+        GotFocus+=(_,_)=>Invalidate();
+        LostFocus+=(_,_)=>Invalidate();
+    }
+    protected override void OnDpiChangedAfterParent(EventArgs e){
+        base.OnDpiChangedAfterParent(e);ItemHeight=Font.Height+8*DeviceDpi/96;
+    }
+    protected override void OnDrawItem(DrawItemEventArgs e){
+        if(e.Index<0)return;
+        bool selected=e.State.HasFlag(DrawItemState.Selected);
+        using var fill=new SolidBrush(selected?Flight.Active:Flight.Tile);
+        e.Graphics.FillRectangle(fill,e.Bounds);
+        var area=e.Bounds;
+        area.X+=8;
+        TextRenderer.DrawText(e.Graphics,GetItemText(Items[e.Index]),Font,area,
+            selected?Flight.Violet:ForeColor,TextFormatFlags.Left|TextFormatFlags.VerticalCenter);
+    }
+    protected override void OnPaint(PaintEventArgs e){
+        var g=e.Graphics;
+        g.Clear(BackColor);
+        g.SmoothingMode=SmoothingMode.AntiAlias;
+        float d=DeviceDpi/96f;
+        var box=new RectangleF(1,1,Width-2,Height-2);
+        var color=Enabled?Flight.Violet:Flight.Dim;
+        Flight.Fill(g,box,10*d,Enabled?Flight.Active:Flight.Tile);
+        using var stroke=new Pen(color,1.6f*d);
+        if(Focused&&ShowFocusCues){
+            using var path=Flight.Round(box,10*d);
+            g.DrawPath(stroke,path);
+        }
+        var textArea=Rectangle.Round(new RectangleF(10*d,0,Width-32*d,Height));
+        TextRenderer.DrawText(g,Text,Font,textArea,color,TextFormatFlags.VerticalCenter|TextFormatFlags.Left);
+        float x=Width-16*d,y=Height/2f,sign=DroppedDown?-1:1;
+        g.DrawLines(stroke,new PointF[]{new(x-4*d,y-2*d*sign),new(x,y+2*d*sign),new(x+4*d,y-2*d*sign)});
+    }
+}
+
 internal sealed class ChoiceStrip:Panel
 {
     readonly FlightButton[] buttons;

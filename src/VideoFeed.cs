@@ -124,6 +124,51 @@ internal sealed record VisionPacket(string Kind,byte[][] Images,int Count,int Sp
     }
 }
 
+// Owned by one stream scope. Only timestamps cross this boundary. A wake
+// requests another full observation; it never establishes readiness.
+internal sealed class MotionSignal
+{
+    readonly object gate=new();
+    TaskCompletionSource? pending;
+    long last=long.MinValue;
+    bool closed;
+    internal void Notify(long stamp){
+        lock(gate){
+            if(closed||stamp<=last)return;
+            last=stamp;
+            pending?.TrySetResult();
+            pending=null;
+        }
+    }
+    internal void Close(){
+        lock(gate){
+            closed=true;
+            pending?.TrySetResult();
+            pending=null;
+        }
+    }
+    internal async Task<bool> Wait(long since,int horizon,CancellationToken stop){
+        long until=Environment.TickCount64+horizon;
+        while(true){
+            stop.ThrowIfCancellationRequested();
+            Task change;
+            long left=until-Environment.TickCount64;
+            lock(gate){
+                if(closed)return false;
+                if(last>=since||left<=0)return true;
+                change=(pending??=new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            }
+            try{await change.WaitAsync(TimeSpan.FromMilliseconds(left),stop);}
+            catch(TimeoutException){
+                stop.ThrowIfCancellationRequested();
+                lock(gate)return !closed;
+            }
+            // A thumbnail may have been encoded after a newer full read.
+            // Its timestamp, not the time of notification, decides freshness.
+        }
+    }
+}
+
 internal sealed class VideoFeed:IAsyncDisposable
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -151,6 +196,15 @@ internal sealed class VideoFeed:IAsyncDisposable
     readonly Queue<VideoSample> buffer=[];
     sealed record Scope(Rectangle Window,Rectangle Area,string Page,Func<bool> Valid,long Start);
     Scope? active;
+    MotionSignal? motion;
+    internal MotionSignal? NavigationSignal(Frame initial){
+        lock(gate)return active?.Area==initial.Bounds&&initial.Host==null&&
+            initial.Handle==hwnd&&initial.Pid==pid&&failure==null&&buffer.Count!=0?motion:null;
+    }
+    void StopMotion(){
+        motion?.Close();
+        motion=null;
+    }
     Task? worker;
     string? failure;
     int captured,changed,requests,images,adjustments;
@@ -222,6 +276,7 @@ internal sealed class VideoFeed:IAsyncDisposable
     }
     void Reset(){
         if(active!=null)duration+=Now-active.Start;
+        StopMotion();
         active=null;buffer.Clear();
     }
     public void Pause(){lock(gate)Reset();}
@@ -286,7 +341,7 @@ internal sealed class VideoFeed:IAsyncDisposable
                 try{valid=scope.Valid();}
                 catch(InvalidOperationException)when(!ReferenceEquals(scope,Volatile.Read(ref active))){continue;}
                 if(!valid){
-                    lock(gate)if(ReferenceEquals(scope,active)){buffer.Clear();}
+                    lock(gate)if(ReferenceEquals(scope,active)){StopMotion();buffer.Clear();}
                     continue;
                 }
                 var thumb=Small(b,hwnd,pid,scope.Area);
@@ -294,14 +349,15 @@ internal sealed class VideoFeed:IAsyncDisposable
                 lock(gate){
                     if(!ReferenceEquals(scope,active)||ct.IsCancellationRequested)continue;
                     bool delta=buffer.Count>0&&!Frame.Similar(buffer.Last().Small.Jpeg,thumb.Jpeg,maxChanged:.018);
-                    if(delta)changed++;
+                    motion??=new MotionSignal();
+                    if(delta){changed++;motion.Notify(now);}
                     buffer.Enqueue(new(now,full,thumb,delta));
                     while(buffer.Count>60||buffer.Peek().Ms<now-2000)buffer.Dequeue();
                     captured++;
                 }
             }
         }catch(Exception e){
-            lock(gate){failure=$"{e.GetType().Name} 0x{e.HResult:X8}";buffer.Clear();}
+            lock(gate){failure=$"{e.GetType().Name} 0x{e.HResult:X8}";StopMotion();buffer.Clear();}
         }finally{
             pixels?.Dispose();
             if(stream!=0)CloseStream(stream);
@@ -314,6 +370,13 @@ internal sealed class VideoFeed:IAsyncDisposable
     internal bool RecentMotion(long since,int quietMs){
         lock(gate)return buffer.Any(f=>f.Motion&&f.Ms>=since&&Now-f.Ms<quietMs);
     }
+    // The page visibly changed after the input and has been still since. Silence alone
+    // proves nothing: the page may not have reacted yet.
+    internal bool Settled(long since,int quietMs){
+        lock(gate)return Still(buffer.Where(f=>f.Motion).Select(f=>f.Ms),since,Now,quietMs);
+    }
+    internal static bool Still(IEnumerable<long> motion,long since,long now,int quietMs)=>
+        motion.Where(ms=>ms>=since).DefaultIfEmpty(long.MaxValue).Max() is var last&&last!=long.MaxValue&&now-last>=quietMs;
     public Frame? LatestCheck(Rectangle area){
         lock(gate){
             if(active?.Area!=area||buffer.Count==0)return null;

@@ -9,19 +9,20 @@ internal sealed class WorkingBadge:GlassLayer
 {
     [DllImport("user32.dll")] static extern bool SetWindowPos(nint window,nint after,int x,int y,int w,int h,uint flags);
     const uint NoActivate=0x10,ShowLayer=0x40,HideLayer=0x80,KeepBounds=3;
+    internal WorkingBadge(){TopMost=false;} // SetWindowPos below uses SWP_NOACTIVATE.
     string? last;
     Rectangle bounds;
     internal bool Showing=>last!=null;
     internal static int Dots(long ms)=>1+(int)(ms/400%3);
     internal static string Caption(long ms)=>"Working"+new string('.',Dots(ms));
 
-    internal void UpdateView(Rectangle work,int dpi,long ms,string? waiting=null){
+    internal void UpdateView(Rectangle work,int dpi,long ms,string? waiting=null,string activity="Working"){
         int D(int n)=>(int)Math.Round(n*dpi/96d);
         var next=Workspace.DockBounds(work,new Size(D(waiting==null?194:238),D(54)),D(12));
-        string label=waiting??Caption(ms);
+        string label=waiting??activity+Dots(ms);
         if(label==last&&next==bounds)return;
         bool show=!Showing||bounds!=next;
-        Present(next,g=>Draw(g,next.Size,waiting,Dots(ms)));
+        Present(next,g=>Draw(g,next.Size,waiting,Dots(ms),activity));
         // Explicit SWP_NOACTIVATE even on the first display of a new handle.
         if(show&&!SetWindowPos(Handle,-1,0,0,0,0,KeepBounds|NoActivate|ShowLayer))
             throw new InvalidOperationException("Cannot display the working indicator.");
@@ -31,7 +32,7 @@ internal sealed class WorkingBadge:GlassLayer
         if(Showing&&IsHandleCreated)SetWindowPos(Handle,0,0,0,0,0,KeepBounds|NoActivate|HideLayer|4);
         last=null;
     }
-    internal static void Draw(Graphics g,Size size,string? waiting,int dots){
+    internal static void Draw(Graphics g,Size size,string? waiting,int dots,string activity="Working"){
         var state=g.Save();
         float width=waiting==null?194:238;
         g.ScaleTransform(size.Width/width,size.Height/54f);
@@ -45,11 +46,14 @@ internal sealed class WorkingBadge:GlassLayer
         Flight.Plane(g,new(19,14,22,22));
         using var ink=new SolidBrush(Flight.Ink);
         using var lilac=new SolidBrush(Flight.Violet);
-        using var face=new Font("Segoe UI Semibold",15,FontStyle.Regular,GraphicsUnit.Pixel);
+        using var face=new Font("Segoe UI Semibold",13,FontStyle.Regular,GraphicsUnit.Pixel);
+        using var name=new Font("Segoe UI",9,FontStyle.Bold,GraphicsUnit.Pixel);
+        using var nameInk=new SolidBrush(Color.FromArgb(215,207,249));
         using var center=new StringFormat{LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap};
-        g.DrawString(waiting??"Working",face,ink,new RectangleF(47,4,width-58,40),center);
+        g.DrawString("DESKPILOT ROBOT",name,nameInk,new RectangleF(46,8,width-58,14),center);
+        g.DrawString(waiting??activity,face,ink,new RectangleF(46,19,width-58,21),center);
         if(waiting==null){
-            for(int i=0;i<dots;i++)g.FillEllipse(lilac,109+5*i,27,3.1f,3.1f);
+            for(int i=0;i<dots;i++)g.FillEllipse(lilac,119+5*i,32,2.6f,2.6f);
             using var small=new Font("Segoe UI",11,FontStyle.Regular,GraphicsUnit.Pixel);
             using var soft=new SolidBrush(Color.FromArgb(221,219,244));
             using var rim=new Pen(Color.FromArgb(93,Flight.Soft));

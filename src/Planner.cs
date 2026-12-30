@@ -33,11 +33,17 @@ internal sealed class VisualModel(Provider provider, HttpClient? testClient=null
     internal string? Tier=>terra?.Tier;
     string? sessionGuide;
     public UsageMeter Meter{get;}=new();
-    internal void PrepareSession(string guide,CancellationToken stop){
+    internal void PrepareSession(string guide,CancellationToken stop)=>PrepareSession(guide,stop,false);
+    void PrepareSession(string guide,CancellationToken stop,bool draft){
         stop.ThrowIfCancellationRequested();
         if(sessionGuide!=null&&sessionGuide!=guide)throw new InvalidOperationException("Use a separate session for this task.");
         sessionGuide=guide;
-        if(provider.IsTerra())terra??=new TerraProcess(stop,Meter,provider);
+        if(provider.IsTerra()&&terra==null){
+            // Also cover cold submissions and restarts. Only initialize the
+            // isolated thread while the controller checks the current view.
+            terra=new TerraProcess(stop,Meter,provider);
+            terra.Prepare(guide,stop,draft);
+        }
         if(provider==Provider.Subscription&&reading==null){
             reading=new ReadingProcess(ClaudeStart(guide),stop,Meter);
             Meter.NewProcess();
@@ -45,8 +51,7 @@ internal sealed class VisualModel(Provider provider, HttpClient? testClient=null
     }
     internal void Warm(string guide,CancellationToken life){
         if(!provider.IsTerra())return;
-        PrepareSession(guide,life);
-        terra!.Prepare(guide,life);
+        PrepareSession(guide,life,true);
     }
     internal bool Failed=>terra?.Failed==true;
     internal bool Restart(CancellationToken life){
@@ -58,7 +63,13 @@ internal sealed class VisualModel(Provider provider, HttpClient? testClient=null
     public void Dispose(){terra?.Dispose();terra=null;reading?.Dispose();reading=null;}
     public Task<string> Ask(string system,string request,byte[]? jpeg,CancellationToken stop)=>
         AskImages(system,request,jpeg==null?[]:[jpeg],stop);
-    public async Task<string> AskImages(string system,string request,byte[][] images,CancellationToken stop,PlanStream? stream=null)
+    public Task<string> AskImages(string system,string request,byte[][] images,CancellationToken stop,PlanStream? stream=null)=>
+        AskCore(system,request,images,stop,stream,false);
+    internal Task<string> AskIsolated(string system,string request,byte[][] images,CancellationToken stop){
+        if(terra==null||images.Length!=1||terra.Failed)throw new InvalidOperationException("Missing isolated review context.");
+        return AskCore(system,request,images,stop,null,true);
+    }
+    async Task<string> AskCore(string system,string request,byte[][] images,CancellationToken stop,PlanStream? stream,bool isolated)
     {
         if(images.Length>15||images.Sum(x=>(long)x.Length)>18_000_000||images.Any(x=>x.Length==0))
             throw new ArgumentException("Visual packet too large or invalid.");
@@ -73,8 +84,8 @@ internal sealed class VisualModel(Provider provider, HttpClient? testClient=null
         try{
             if(provider.IsTerra()){
                 if(terra!=null&&system!=sessionGuide)throw new InvalidOperationException("Terra session mismatch.");
-                using var once=terra==null?new TerraProcess(stop,Meter,provider):null;
-                result=await (terra??once!).Exchange(system,request,images,stop,stream);
+                using var once=isolated||terra==null?new TerraProcess(stop,Meter,provider):null;
+                result=await (once??terra!).Exchange(system,request,images,stop,stream);
 
             }else result=await Exchange(system,message,stop);
         }finally{Meter.Timed(Stopwatch.GetElapsedTime(started));}

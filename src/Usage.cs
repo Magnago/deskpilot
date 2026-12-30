@@ -27,8 +27,23 @@ internal readonly record struct TokenUsage(long Input,long Writes,long Reads,lon
     public string Summary()=>Calls==0?"No usage reported":$"{Total:N0} tokens  ·  {Input:N0} in  ·  {Writes:N0} cache write  ·  {Reads:N0} cache read  ·  {Output:N0} out";
 }
 
+// All ticks use the same monotonic clock. An early handshake can span
+// work outside the decision. Only the wait belongs to decision latency.
+internal readonly record struct TerraTiming(long Startup,long Initialized,long Requested,long Ready,long Accepted,long Completed)
+{
+    internal void Report(InteractionTiming metrics){
+        if(Startup!=0){
+            metrics.Record("terra-init",Startup,Initialized);
+            metrics.Record("terra-wait",Requested,Ready);
+        }
+        metrics.Record("terra-submit",Ready,Accepted);
+        metrics.Record("terra-response",Accepted,Completed);
+    }
+}
+
 internal sealed class UsageMeter
 {
+    internal TerraTiming? LastTerraTiming{get;set;}
     public TimeSpan ModelTime{get;private set;}
     public void Timed(TimeSpan elapsed)=>ModelTime+=elapsed;
     public TokenUsage Last{get;private set;}

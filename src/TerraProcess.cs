@@ -15,17 +15,21 @@ internal sealed class TerraProcess : IDisposable
     readonly CancellationTokenRegistration registration;
     string? thread;
     Task<string>? starting;
+    long startupBegan,startupEnded;
     // Only the empty, isolated Codex thread is prepared. No turn, request
     // text, observation or other user data is sent before Submit.
-    internal void Prepare(string guide,CancellationToken life){
-        starting??=StartBounded(guide,life);
+    internal void Prepare(string guide,CancellationToken life,bool draft){
+        starting??=StartBounded(guide,life,draft);
         _=starting.ContinueWith(t=>{_ = t.Exception;},CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted,TaskScheduler.Default);
     }
-    async Task<string> StartBounded(string guide,CancellationToken life){
+    async Task<string> StartBounded(string guide,CancellationToken life,bool draft){
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(life);
-        timeout.CancelAfter(TimeSpan.FromSeconds(20));
-        return await Start(guide,timeout.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(draft?20:65));
+        try{return await Start(guide,timeout.Token);}
+        catch(OperationCanceledException)when(!life.IsCancellationRequested&&timeout.IsCancellationRequested){
+            throw new TimeoutException("Terra session initialization timed out.");
+        }
     }
     internal bool Failed=>starting is {IsFaulted:true} or {IsCanceled:true}||child.HasExited;
     int requestId,busy;
@@ -100,6 +104,7 @@ internal sealed class TerraProcess : IDisposable
         }
     }
     async Task<string> Start(string guide,CancellationToken ct){
+        startupBegan=Stopwatch.GetTimestamp();
         if(requestId==0){
             await Call("initialize",new{clientInfo=new{name="deskpilot",title="DeskPilot",version=Program.Version},capabilities=new{experimentalApi=true}},ct);
             await Send(new{method="initialized"},ct);
@@ -114,7 +119,9 @@ internal sealed class TerraProcess : IDisposable
         if(Get(result,"model")!=Model||Get(result,"modelProvider")!="openai"||Get(sandbox,"type")!="readOnly"||
            sandbox.GetProperty("networkAccess").GetBoolean()||!result.GetProperty("thread").GetProperty("ephemeral").GetBoolean())
             throw new InvalidOperationException("Codex could not confirm the isolated Terra session.");
-        return result.GetProperty("thread").GetProperty("id").GetString()!;
+        var id=result.GetProperty("thread").GetProperty("id").GetString()!;
+        startupEnded=Stopwatch.GetTimestamp();
+        return id;
     }
     internal async Task<string> Exchange(string guide,string request,byte[][] frames,CancellationToken stop,PlanStream? stream=null){
         if(Interlocked.Exchange(ref busy,1)!=0)throw new InvalidOperationException("Terra is already busy.");
@@ -122,8 +129,14 @@ internal sealed class TerraProcess : IDisposable
         deadline.CancelAfter(TimeSpan.FromSeconds(65));
         var ct=deadline.Token;
         try{
+            meter.LastTerraTiming=null;
+            long requested=Stopwatch.GetTimestamp();
+            bool first=thread==null;
             thread??=await (starting??Start(guide,ct)).WaitAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            long ready=Stopwatch.GetTimestamp();
             var turn=(await Call("turn/start",Turn(thread,request,frames,mode),ct)).GetProperty("turn").GetProperty("id").GetString();
+            long accepted=Stopwatch.GetTimestamp();
             TokenUsage usage=default;
             string? answer=null;
             while(true){
@@ -136,6 +149,8 @@ internal sealed class TerraProcess : IDisposable
                     meter.ObserveTerra(usage);
                     if(Get(completed,"status")!="completed"||string.IsNullOrWhiteSpace(answer))
                         throw new InvalidOperationException("Terra could not complete the visual decision. Check Codex usage and model access.");
+                    meter.LastTerraTiming=new(first?startupBegan:0,first?startupEnded:0,
+                        requested,ready,accepted,Stopwatch.GetTimestamp());
                     return answer;
                 }
                 if(Get(p,"turnId")!=turn)continue;

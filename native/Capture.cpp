@@ -123,3 +123,96 @@ extern "C" __declspec(dllexport) HRESULT ReadStream(Stream* stream,RECT area,BYT
 extern "C" __declspec(dllexport) void CloseStream(Stream* s) noexcept {
     if(s){delete s;RoUninitialize();}
 }
+
+// Read only a short labelled clock from a local, already protected crop.
+// No general OCR strings are returned to the caller or retained.
+#include <winrt/Windows.Globalization.h>
+#include <winrt/Windows.Graphics.Imaging.h>
+#include <winrt/Windows.Media.Ocr.h>
+#include <winrt/Windows.Security.Cryptography.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <string>
+namespace {
+int read_clock(BYTE* bgra, int width, int height, RECT& box) {
+    using namespace winrt::Windows::Graphics::Imaging;
+    using namespace winrt::Windows::Media::Ocr;
+    using winrt::Windows::Security::Cryptography::CryptographicBuffer;
+    auto engine=OcrEngine::TryCreateFromUserProfileLanguages();
+    if(!engine)return -1;
+    auto buffer=CryptographicBuffer::CreateFromByteArray(array_view<uint8_t const>(bgra,bgra+4*width*height));
+    auto image=SoftwareBitmap::CreateCopyFromBuffer(buffer,BitmapPixelFormat::Bgra8,width,height,BitmapAlphaMode::Ignore);
+    auto result=engine.RecognizeAsync(image).get();
+    int found=-1;
+    for(auto const& line:result.Lines()){
+        auto words=line.Words();
+        if(words.Size()!=2)continue;
+        auto label=words.GetAt(0).Text();
+        if(label!=L"Clock"&&label!=L"Clock:"&&label!=L"Rel\u00f3gio"&&label!=L"Rel\u00f3gio:")continue;
+        auto word=words.GetAt(1);
+        auto value=word.Text();
+        if(value.size()!=8||value[2]!=L':'||value[5]!=L':')continue;
+        for(int i:{0,1,3,4,6,7})if(value[i]<L'0'||value[i]>L'9')return -1;
+        auto part=[&](int i){return (value[i]-L'0')*10+value[i+1]-L'0';};
+        int h=part(0),m=part(3),s=part(6);
+        if(h>=24||m>=60||s>=60||found>=0)return -1;
+        found=h*3600+m*60+s;
+        auto b=word.BoundingRect();
+        box={LONG(b.X),LONG(b.Y),LONG(b.X+b.Width),LONG(b.Y+b.Height)};
+    }
+    return found;
+}
+}
+extern "C" __declspec(dllexport) int ReadClock(BYTE* bgra,int width,int height,RECT* box) noexcept {
+    if(!box||!bgra||width<=0||height<=0||width>1600||height>480)return -1;
+    if(FAILED(RoInitialize(RO_INIT_MULTITHREADED)))return -1;
+    int value=-1;
+    try{value=read_clock(bgra,width,height,*box);}catch(...){}
+    RoUninitialize();
+    return value;
+}
+
+// Optional local reading estimate on the protected frame only. Keep the
+// recognition strings inside this call. Return per-run IDs of overlapping phrases.
+#include <functional>
+struct ProsePhrase { uint64_t id; int words; int overlap; };
+extern "C" __declspec(dllexport) int CountProsePhrases(BYTE* bgra,int width,int height,uint64_t salt,
+                                               ProsePhrase* output,int capacity) noexcept {
+    if(!output||!bgra||width<=0||height<=0||width>4096||height>4096||capacity<=0||capacity>4096)return -1;
+    if(FAILED(RoInitialize(RO_INIT_MULTITHREADED)))return -1;
+    int count=-1;
+    try{
+        using namespace winrt::Windows::Graphics::Imaging;
+        using namespace winrt::Windows::Media::Ocr;
+        using winrt::Windows::Security::Cryptography::CryptographicBuffer;
+        if(auto engine=OcrEngine::TryCreateFromUserProfileLanguages()){
+            auto buffer=CryptographicBuffer::CreateFromByteArray(array_view<uint8_t const>(bgra,bgra+4*width*height));
+            auto image=SoftwareBitmap::CreateCopyFromBuffer(buffer,BitmapPixelFormat::Bgra8,width,height,BitmapAlphaMode::Ignore);
+            auto result=engine.RecognizeAsync(image).get();
+            count=0;
+            const auto prefix=std::to_wstring(salt);
+            std::wstring window[5];
+            int used=0;
+            for(auto const& line:result.Lines()){
+                auto words=line.Words();
+                if(words.Size()<5||words.Size()>80){used=0;continue;}
+                // Line wrapping may change without any new text. Retain only
+                // a moving five-word window, never emit single-word IDs.
+                for(auto const& word:words){
+                    window[used%5]=word.Text().c_str();
+                    if(++used<5)continue;
+                    std::wstring phrase=prefix;
+                    for(int i=0;i<5;i++){
+                        phrase+=L'\x1f';
+                        phrase+=window[(used+i)%5];
+                    }
+                    output[count++]={std::hash<std::wstring>{}(phrase),5,used==5?0:4};
+                    if(count==capacity)break;
+                }
+                if(count==capacity)break;
+            }
+        }
+    }catch(...){count=-1;}
+    RoUninitialize();
+    return count;
+}

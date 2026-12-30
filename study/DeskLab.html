@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>DeskPilot | Local robotics lab</title>
+<style>
+[hidden]{display:none!important}
+body{margin:0;background:#edf2f5;color:#142e40;font:19px/1.4 "Segoe UI",sans-serif}
+main{max-width:1040px;margin:auto;padding:18px 35px}header,nav,footer{display:flex;align-items:center;gap:14px}
+header{justify-content:space-between;font-size:17px;color:#254969}
+h1{font-size:25px;margin:18px 0 6px}p{margin:6px 0 15px}
+button,input,textarea{font:inherit;border:1px solid #69859c;background:white;padding:8px 18px;border-radius:6px;color:inherit}
+button{cursor:pointer}button:hover{border-color:#112b3d;background:#d7eef9}button:disabled{opacity:.5}
+button[aria-pressed=true],#save{background:#145478;color:white}#save:hover{background:#20719b}
+#panel{background:white;border:1px solid #b5c4d0;padding:18px 24px;margin:14px 0;border-radius:8px}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:6px 14px;border-bottom:1px solid #dce4ea}
+#log{height:168px;overflow-y:scroll;border:1px solid #8199af;line-height:36px;padding:0 18px}
+#log div:nth-child(even){background:#edf3f6}
+#answer{width:65%;font-family:Consolas}#status{color:#80421e;font-size:16px}
+small{color:#415c75}#choices{display:flex;gap:28px;padding:30px}
+</style>
+<main id="desk">
+<header><b>FIELD OFFICE &nbsp; / &nbsp; Robotics lab</b><span>Automated trial · Local samples only</span></header>
+<section id="intro"><h1>DeskPilot work session</h1><p>Simulated inventory and dispatch records. Press Escape to stop.</p><button id="begin">Begin work</button></section>
+<section id="case" hidden>
+<h1 id="title"></h1><p id="brief"></p><nav id="nav"></nav>
+<div id="panel"></div>
+<footer id="edit"><label for="answer">Entry</label><input id="answer" maxlength="64" autocomplete="off" spellcheck="false"><button id="save">File entry</button></footer>
+<p id="status" role="status"></p>
+</section>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),now=()=>performance.now(),round=Math.round;
+let step=0,rows=[],stats,start,expected,paused=false,tripped=false,enabledAt,point,held,down,prevKey,prevDir;
+function median(xs){
+ if(!xs.length)return null;
+ let a=xs.slice().sort((a,b)=>a-b);
+ return round((a[Math.floor((a.length-1)/2)]+a[Math.floor(a.length/2)])/2)
+}
+function finish(ok){
+ if(!stats||paused)return;
+ const s=stats;
+ rows.push({task:step,kind:s.kind,success:ok,elapsedMs:round(now()-start),firstActionMs:s.first,
+    clicks:s.clicks,holdMs:median(s.holds),intervalMs:median(s.intervals),letters:s.letters,
+    overlapFraction:s.letters?s.overlap/s.letters:null,pathPx:round(s.path),
+    moveSamples:s.samples,corrections:s.corrections,reversals:s.reverse,wheelEvents:s.wheel,
+    clickHoldMs:median(s.buttons),focusLoss:s.blur,resumeMs:s.resume,views:s.views,
+    interrupted:tripped,trusted:s.trusted});
+ stats=null;
+ next()
+}
+function next(){
+ step++;
+ const k=(step-1)%7,b=Math.floor((step-1)/7);
+ const places=['River','Haven','Summit','Dock','Orchard','Park','Grove'];
+ const pick=(i)=>places[(i+b*3)%places.length];
+ const items=[['Maple',17+b%6,14+b%5],['Aspen',32+b%3,37-b%4],['Oak',12-b%4,21+b%7]];
+ const names=['Aspen','Oak','Cedar','Birch','Spruce'];
+ items[1][0]=names[b%names.length];items[2][0]=names[(b+1)%names.length];
+ const sorted=items.map((_,i)=>items[(i+b)%3]);
+ const station=14+b%7,code=n=>103+(n*53+b*29)%827;
+ const note='deliver '+(14+b)+' kits to '+pick(2).toLowerCase()+' before noon';
+ const draft='Store '+(3+b)+' crates at '+pick(3);
+ const tasks=[
+ ['Route selection','Select the route marked '+pick(1)+' exactly once.',pick(1),'Routes'],
+ ['Stock comparison','Find the lightest material. Enter only its name, then click File entry.',items[2][0],'Stock'],
+ ['Cost calculation','Open Stock. Calculate the price of '+(3+b%5)+' units of Maple. Enter only the total in digits and click File entry.',String(items[0][2]*(3+b%5)),'Notes'],
+ ['Log research','Open Log, scroll to Station '+station+' and look up its tag. Enter just the three digits and click File entry.',String(code(station)),'Stock'],
+ ['Dispatch note','Copy the dispatch note exactly into Entry. Click File entry.',note,'Notes'],
+ ['Amendment','In Entry, replace only the destination with '+pick(4)+'. Preserve the rest of the line and click File entry.','Store '+(3+b)+' crates at '+pick(4),'Stock'],
+ ['Interrupted entry','Copy the dispatch note. A brief pause will interrupt typing. Resume only when enabled, check the full entry and click File entry.',note,'Notes']
+ ];
+ const [name,brief,answer,tab]=tasks[k];
+ $('intro').hidden=true;$('case').hidden=false;$('edit').hidden=k===0;$('nav').hidden=k===0;
+ $('title').textContent='Case '+step+'   /   '+name;$('brief').textContent=brief;
+ $('answer').value=k===5?draft:'';$('answer').disabled=$('save').disabled=false;
+ $('status').textContent=step>1?'Filed case '+(step-1)+'.':'';
+ expected=answer;paused=tripped=false;enabledAt=point=down=prevKey=prevDir=null;held=new Map();
+ stats={kind:name,first:null,clicks:0,letters:0,overlap:0,holds:[],intervals:[],path:0,samples:0,buttons:[],
+        corrections:0,reverse:0,wheel:0,blur:0,resume:null,views:0,trusted:true};
+ function open(t){
+    stats.views++;
+    $('panel').replaceChildren();
+    for(let btn of $('nav').children)btn.setAttribute('aria-pressed',btn.textContent===t);
+    if(t==='Routes'){
+        $('panel').innerHTML='<div id="choices"></div>';
+        for(let i=0;i<4;i++){
+            let btn=document.createElement('button');btn.textContent=pick((i+b+2)%4);
+            btn.onclick=()=>finish(btn.textContent===answer);$('choices').appendChild(btn)
+        }
+    }else if(t==='Notes'){
+        $('panel').innerHTML='<small>DISPATCH NOTE</small><p>'+note+'</p>';
+    }else if(t==='Log'){
+        $('panel').innerHTML='<div id="log">'+Array.from({length:24},(_,i)=>'<div>Station '+(i+1)+' &nbsp; / &nbsp; tag '+code(i+1)+'</div>').join('')+'</div>';
+    }else{
+        $('panel').innerHTML='<table><tr><th>Material</th><th>Weight (g)</th><th>Unit price</th></tr>'+sorted.map(a=>'<tr>'+a.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</table>';
+    }
+ }
+ $('nav').replaceChildren();
+ for(let t of (b%2?['Notes','Log','Stock']:['Stock','Log','Notes'])){
+   const btn=document.createElement('button');btn.textContent=t;btn.onclick=()=>open(t);$('nav').appendChild(btn)
+ }
+ open(tab);start=now()
+}
+$('begin').onclick=next;
+$('save').onclick=()=>finish($('answer').value===expected&&((step%7)!==0||tripped));
+$('answer').oninput=()=>{
+ if(step%7||tripped||$('answer').value.length<5)return;
+ tripped=paused=true;$('answer').disabled=$('save').disabled=true;
+ $('status').textContent='Entry paused. Wait for it to unlock.';
+ setTimeout(()=>{paused=false;enabledAt=now();$('answer').disabled=$('save').disabled=false;$('status').textContent='Entry available. Verify the partial note before resuming.'},1600)
+};
+const desk=$('desk');
+function mark(e){stats.first??=round(now()-start);stats.trusted&&=e.isTrusted}
+desk.addEventListener('pointerdown',e=>{if(stats){mark(e);stats.clicks++;down=now()}});
+desk.addEventListener('pointerup',()=>{if(stats&&down!==null)stats.buttons.push(now()-down);down=null});
+desk.addEventListener('pointermove',e=>{
+ if(!stats)return;
+ if(point)stats.path+=Math.hypot(e.clientX-point[0],e.clientY-point[1]);
+ point=[e.clientX,e.clientY];stats.samples++
+});
+desk.addEventListener('wheel',e=>{
+ if(!stats)return;mark(e);let d=Math.sign(e.deltaY);
+ if(d*prevDir<0)stats.reverse++;prevDir=d;stats.wheel++
+},{passive:true});
+$('answer').addEventListener('keydown',e=>{
+ if(!stats||e.repeat)return;mark(e);
+ if(e.key==='Backspace'||e.key==='Delete')stats.corrections++;
+ if(e.key.length!==1||e.ctrlKey||e.altKey||e.metaKey)return;
+ const t=now();
+ if(enabledAt!==null&&stats.resume===null)stats.resume=round(t-enabledAt);
+ if(prevKey!==null)stats.intervals.push(t-prevKey);prevKey=t;
+ if(held.size)stats.overlap++;held.set(e.code,t);stats.letters++
+});
+window.addEventListener('keyup',e=>{if(stats&&held.has(e.code)){stats.holds.push(now()-held.get(e.code));held.delete(e.code)}});
+window.addEventListener('blur',()=>{if(stats)stats.blur++});
+async function progress(){
+ try{await fetch('/log',{method:'POST',body:JSON.stringify({events:[],index:step,summary:{protocol:'DeskLab-1',viewport:[innerWidth,innerHeight,devicePixelRatio],rows}})})}catch{}
+ setTimeout(progress,85)
+}
+if(location.hostname==='127.0.0.1')progress()
+</script></html>

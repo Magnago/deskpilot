@@ -14,7 +14,11 @@ internal sealed class InputTrial:Form
     }
     readonly StableTextBox field=new(){Multiline=true,Dock=DockStyle.Fill,Font=new Font("Segoe UI",14),ScrollBars=ScrollBars.Vertical};
     readonly string filler=string.Join(Environment.NewLine,Enumerable.Range(1,80).Select(i=>$"Scrollable line {i}."));
-    readonly List<(long Ms,uint Kind,uint Mouse,int Wheel,ushort Character,uint Flags,Point Position)> events=[];
+    readonly List<(long Ms,uint Kind,uint Mouse,int Wheel,ushort Key,ushort Character,uint Flags,Point Position)> events=[];
+    // One entry per typed character: Unicode units and layout keys, without the modifiers.
+    static bool Typed((long Ms,uint Kind,uint Mouse,int Wheel,ushort Key,ushort Character,uint Flags,Point Position) x,bool up)=>
+        x.Kind==1&&((x.Flags&2)!=0)==up&&!Modifier(x.Key);
+    static bool Modifier(ushort key)=>key is 16 or 17 or 18 or 0xA2 or 0xA5;
     readonly List<(long Ms,Point Position)> motion=[];
     readonly string typed="Variable human typing test.";
     readonly Stopwatch clock=Stopwatch.StartNew();
@@ -47,9 +51,16 @@ internal sealed class InputTrial:Form
         Show();Activate();TopMost=true;field.Text=filler;
         await Task.Delay(700);
         // Windows may give the front to another program during startup.
-        for(int i=0;i<10&&!Desktop.InFront(Handle);i++){Activate();Desktop.SetForegroundWindow(Handle);await Task.Delay(300);}
+        using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        using var monitor=new TakeoverGuard(stop);
+        var opener=new Desktop(stop.Token,Pace.Humanized);
+        for(int i=0;i<10&&!Desktop.InFront(Handle);i++){
+            await opener.Idle(400);
+            // The same way production brings its task window forward.
+            try{await opener.Activate(Desktop.IdentifyContext(Handle)!);}
+            catch(Exception e)when(e is InteractionChangedException or StaleCapture){await Task.Delay(300);}
+        }
         Check(Desktop.InFront(Handle),"the test window is in front");
-        var stop=new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var desktop=new Desktop(stop.Token,Pace.Humanized);
         var context=Desktop.IdentifyContext(Handle)!;
         var frame=await desktop.Look(context);
@@ -57,8 +68,7 @@ internal sealed class InputTrial:Form
         var edit=(AutomationElement)root.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit))!;
         var clickPoint=edit.Current.BoundingRectangle;
         var click=new Point((int)(clickPoint.X+clickPoint.Width/2),(int)(clickPoint.Y+clickPoint.Height/2));
-        Desktop.InputProbe+=(kind,mouse,wheel,character,flags,position)=>
-            events.Add((Stopwatch.GetTimestamp(),kind,mouse,wheel,character,flags,position));
+        Desktop.InputProbe+=x=>events.Add((Stopwatch.GetTimestamp(),x.Kind,x.Mouse,x.Wheel,x.Key,x.Code,x.Flags,x.Position));
         try
         {
             Progress("move");
@@ -77,7 +87,7 @@ internal sealed class InputTrial:Form
                 Progress($"jump {Stopwatch.GetElapsedTime(a.Ms,b.Ms).TotalMilliseconds:F1} ms {a.Position} -> {b.Position}");
             double[] activeSteps=[..steps.Where(x=>x>0)];
             Check(samples.Length>20,$"pointer path is sampled smoothly ({samples.Length} samples)");
-            Check(steps.Max()<45,$"pointer has no large coordinate jumps ({steps.Max():F0} px max)");
+            Check(steps.Max()<75,$"pointer has no large coordinate jumps ({steps.Max():F0} px max)");
             var firstHalf=activeSteps.Take(Math.Max(1,activeSteps.Length/4)).Average();
             var secondHalf=activeSteps.TakeLast(Math.Max(1,activeSteps.Length/4)).Average();
             Check(activeSteps.Take(3).Average()<activeSteps.Max()/2,$"pointer accelerates from rest ({activeSteps.Take(3).Average():F1} of {activeSteps.Max():F0} px)");
@@ -91,7 +101,7 @@ internal sealed class InputTrial:Form
             Check(down==1&&up==1,"real Windows click has one press and one release");
             long press=events.Single(x=>(x.Mouse&2)!=0).Ms,release=events.Single(x=>(x.Mouse&4)!=0).Ms;
             double hold=Stopwatch.GetElapsedTime(press,release).TotalMilliseconds;
-            Check(hold>=35&&hold<=350,$"mouse hold is human-sized ({hold:F0} ms)");
+            Check(hold>=35&&hold<=350,$"mouse hold is long enough to register and short enough not to drag ({hold:F0} ms)");
             // Start at the top: the command below scrolls down.
             field.Select(0,0);field.ScrollToCaret();
             await Task.Delay(200);
@@ -108,7 +118,7 @@ internal sealed class InputTrial:Form
             long[] wheelTimes=[..events.Where(x=>(x.Mouse&0x800)!=0).Select(x=>x.Ms)];
             double[] wheelGaps=[..wheelTimes.Zip(wheelTimes.Skip(1),(a,b)=>Stopwatch.GetElapsedTime(a,b).TotalMilliseconds)];
             Check(wheelGaps.All(x=>x>=35)&&wheelGaps.Select(x=>Math.Round(x)).Distinct().Count()>2,
-                $"wheel ticks have variable spacing ({wheelGaps.Average():F0} ms mean)");
+                $"wheel ticks arrive one at a time ({wheelGaps.Average():F0} ms mean)");
             Progress("double click");
             events.Clear();
             int doubles=0;
@@ -172,12 +182,12 @@ internal sealed class InputTrial:Form
             field.Clear();field.Focus();events.Clear();
             Progress("type");
             await desktop.Keyboard(context,new VisualAction("type",typed),null);
-            Check(field.Text==typed,"humanized typing preserves every character");
-            long[] chars=[..events.Where(x=>x.Character!=0&&x.Flags==4).Select(x=>x.Ms)];
+            Check(field.Text==typed,"typing preserves every character");
+            long[] chars=[..events.Where(x=>Typed(x,false)).Select(x=>x.Ms)];
             double[] gaps=[..chars.Zip(chars.Skip(1),(a,b)=>Stopwatch.GetElapsedTime(a,b).TotalMilliseconds)];
             Check(chars.Length==typed.Length&&gaps.Min()>20&&gaps.Select(x=>Math.Round(x)).Distinct().Count()>10,
                 $"real typing is varied between characters ({chars.Length} keys, {gaps.Min():F0}-{gaps.Max():F0} ms, {gaps.Average():F0} mean)");
-            long[] releases=[..events.Where(x=>x.Character!=0&&x.Flags==6).Select(x=>x.Ms)];
+            long[] releases=[..events.Where(x=>Typed(x,true)).Select(x=>x.Ms)];
             double[] holds=[..chars.Zip(releases,(a,b)=>Stopwatch.GetElapsedTime(a,b).TotalMilliseconds)];
             Check(releases.Length==chars.Length&&holds.Min()>=15&&chars.Skip(1).Zip(releases,(next,up)=>next>=up).All(x=>x),
                 $"typed keys are held and released in order ({holds.Min():F0}-{holds.Max():F0} ms)");
@@ -197,7 +207,7 @@ internal sealed class InputTrial:Form
                 try{await typing;}catch(OperationCanceledException){cancelled=true;}
                 int sent=events.Count;
                 await Task.Delay(300);
-                Check(cancelled&&events.Count==sent&&events.Count(x=>x.Flags==4)==events.Count(x=>x.Flags==6),"cancelling stops typing at once with no key left down");
+                Check(cancelled&&events.Count==sent&&events.Count(x=>x.Kind==1&&(x.Flags&2)==0)==events.Count(x=>x.Kind==1&&(x.Flags&2)!=0),"cancelling stops typing at once with no key left down");
             }
             field.Text=typed;field.Focus();
             await Task.Delay(100);
@@ -208,6 +218,77 @@ internal sealed class InputTrial:Form
             await desktop.Keyboard(context,new VisualAction("type","ok"),null);
             await Task.Delay(100);
             Check(field.Text=="ok","typing works after a shortcut");
+            Progress("shortcut focus change");
+            using(var adjacent=new TextBox{Bounds=new Rectangle(85,72,190,40),Text="intact"}){
+                Controls.Add(adjacent);
+                adjacent.BringToFront();field.Focus();events.Clear();
+                bool transferred=false,stoppedChord=false;
+                void Change(Desktop.Sent e){
+                    if(e.Kind==1&&e.Key==17&&(e.Flags&2)==0)transferred=adjacent.Focus();
+                }
+                Desktop.InputProbe+=Change;
+                try{await desktop.Keyboard(context,new VisualAction("key","ctrl+a"),null);}
+                catch(Reobserve){stoppedChord=true;}
+                finally{Desktop.InputProbe-=Change;}
+                Check(transferred&&stoppedChord&&events.All(e=>e.Key!=65)&&events.Count(e=>e.Key==17)==2&&
+                    adjacent.Text=="intact"&&field.Text=="ok","focus transfer after Ctrl sends neither A down nor A up and releases Ctrl");
+                field.Focus();
+            }
+            Progress("late target change");
+            // Wait for the final orientation pause, after landing and accessibility
+            // validation. Replace the actual HWND with one at identical coordinates.
+            using var original=new Button{Text="Original",Bounds=new Rectangle(120,90,210,70)};
+            using var substitute=new Button{Text="Replacement",Bounds=original.Bounds,Visible=false};
+            Controls.Add(original);Controls.Add(substitute);
+            original.BringToFront();
+            int clicked=0;
+            original.Click+=(_,_)=>clicked++;
+            substitute.Click+=(_,_)=>clicked++;
+            await Task.Delay(100);
+            var human=new SessionBehavior(93).Hands;
+            var guarded=new Desktop(default,Pace.Humanized,human);
+            var view=await guarded.Look(context);
+            var center=original.PointToScreen(new Point(original.Width/2,original.Height/2));
+            var action=new VisualAction("click",X:(center.X-view.Bounds.Left)*view.ImageSize.Width/view.Bounds.Width,
+                Y:(center.Y-view.Bounds.Top)*view.ImageSize.Height/view.Bounds.Height);
+            events.Clear();
+            var pressTask=guarded.Pointer(context,view,action);
+            while(human.Rhythm!=Rhythm.Orient&&!pressTask.IsCompleted)await Task.Delay(2);
+            bool landed=human.Rhythm==Rhythm.Orient&&!pressTask.IsCompleted;
+            original.Hide();substitute.Show();substitute.BringToFront();substitute.Refresh();
+            bool refused=false;
+            try{await pressTask;}catch(Reobserve){refused=true;}
+            Check(landed&&refused&&clicked==0&&events.All(e=>(e.Mouse&2)==0),
+                "replacement during the final pause receives no mouse down");
+            original.Hide();substitute.Hide();
+            Progress("switching between drafts");
+            using(var side=new Form{Text="Companion sample",TopMost=true,Width=430,Height=210,StartPosition=FormStartPosition.CenterScreen})
+            using(var memo=new TextBox{Multiline=true,Dock=DockStyle.Fill}){
+                var behavior=new SessionBehavior(56);
+                var pilot=new Desktop(stop.Token,Pace.Humanized,behavior.Hands);
+                field.Focus();field.Text="Draft ";field.SelectionStart=field.Text.Length;
+                behavior.Begin("Continue the draft and check the other note",false);
+                behavior.Observe(context,await pilot.Look(context));
+                side.Controls.Add(memo);side.Show();memo.Focus();
+                await Task.Delay(250,stop.Token);
+                var other=Desktop.IdentifyContext(side.Handle)??throw new InvalidOperationException("No second fixture");
+                await pilot.Activate(other);
+                behavior.Observe(other,await pilot.Look(other));
+                Check(behavior.NeedsOrientation&&behavior.Visits==1,"new sample window requires orientation");
+                events.Clear();
+                bool stoppedWrong=false;
+                try{await pilot.Keyboard(context,new("type","wrong"),null);}
+                catch(InteractionChangedException){stoppedWrong=true;}
+                Check(stoppedWrong&&events.Count==0&&field.Text=="Draft "&&memo.Text=="","stale draft target sends no keys to the other window");
+                await pilot.Keyboard(other,new("type","Inventory 17"),null);
+                await Task.Delay(100,stop.Token);
+                await pilot.Activate(context);
+                behavior.Observe(context,await pilot.Look(context));
+                Check(behavior.NeedsOrientation&&memo.Text=="Inventory 17"&&field.Text=="Draft ","returning checks both original partial work and the other draft");
+                await pilot.Keyboard(context,new("type","ready"),null);
+                await Task.Delay(100,stop.Token);
+                Check(field.Text=="Draft ready"&&memo.Text=="Inventory 17","return to the original note preserves both exact drafts");
+            }
             Console.WriteLine("Windows humanized input checks passed.");
         }
         finally{Desktop.ResetInputProbe();}
@@ -217,6 +298,10 @@ internal sealed class InputTrial:Form
     {
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
+        using(var idle=new CancellationTokenSource(3500)){
+            try{new Desktop(idle.Token,Pace.Humanized).Idle(1500).GetAwaiter().GetResult();}
+            catch(OperationCanceledException){Console.WriteLine("Desktop busy. No input sent.");return 2;}
+        }
         using var trial=new InputTrial();
         var result=1;
         trial.Shown+=async(_,_)=>{

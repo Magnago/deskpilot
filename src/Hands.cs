@@ -59,7 +59,7 @@ internal sealed partial class Desktop
     internal Task<WindowContext> Recover(WindowContext target){
         var pointer=Cursor.Position;
         return Settle(target,()=>{
-            if(Cursor.Position!=pointer)throw new InteractionChangedException("Pointer moved during recovery.");
+            if(Cursor.Position!=pointer)throw new OperatorIntervention("Pointer moved during recovery.");
             if(!InFront(target.Window))return default;
             Guard(target.Window);
             return (IdentifyContext(target.Window),Frame.Rect(target.Window));
@@ -69,7 +69,7 @@ internal sealed partial class Desktop
         stop.ThrowIfCancellationRequested();
         if(!ctx.Valid||!InFront(ctx.Window)&&!Raise(ctx.Window))
             throw new InteractionChangedException("The selected window is unavailable.");
-        await Task.Delay(125,stop);
+        if(pace!=Pace.Robot||!InFront(ctx.Window))await Task.Delay(125,stop);
         Guard(ctx.Window);Refresh(ctx);
     }
     // Password boxes are painted over before an image leaves this computer.
@@ -137,7 +137,10 @@ internal sealed partial class Desktop
         return !shared.IsEmpty&&shared.Width*shared.Height>=.6*Math.Max(a.Area.Width*a.Area.Height,b.Area.Width*b.Area.Height);
     }
     static bool Web(WindowContext ctx)=>ctx.App?.IsBrowser==true;
-    record Field(bool Edit,bool Address,bool Multiline,bool Sensitive,int Identity,System.Windows.Rect Area,string RuntimeId,bool Link,string? Text=null);
+    internal record Field(bool Edit,bool Address,bool Multiline,bool Sensitive,int Identity,System.Windows.Rect Area,string RuntimeId,bool Link,string? Text=null,bool Whole=false,bool PlainEdit=false,bool Button=false){
+        internal bool WritableDocument{get;init;}
+        internal bool DragItem{get;init;}
+    }
     internal bool FollowedLink{get;private set;}
     void Blind(){
         BlindSteps++;
@@ -155,13 +158,25 @@ internal sealed partial class Desktop
     // while it commits a cell is slow and can stop it answering altogether.
     internal static bool SheetFocus(string type)=>type is "EXCEL7" or "EXCEL6";
     static bool InSheet(nint h,nint focus)=>focus!=0&&GetAncestor(focus,2)==h&&SheetFocus(ClassOf(focus));
-    static Field CheckElement(nint h,Point? point){
+    internal static bool DragItemType(ControlType type)=>type==ControlType.ListItem||
+        type==ControlType.TreeItem||type==ControlType.TabItem;
+    static Field CheckElement(nint h,Point? point,bool button=false){
         var el=point is {} pt?AutomationElement.FromPoint(new System.Windows.Point(pt.X,pt.Y)):AutomationElement.FocusedElement;
         if(el==null)throw new Reobserve("No focused control.");
         var info=el.Current;
+        // Some accessibility trees expose the caption rather than its button.
+        // Resolve just its direct control parent, retaining the original point.
+        if(button&&point.HasValue&&!info.IsPassword&&info.IsEnabled&&
+           (info.ControlType==ControlType.Text||info.ControlType==ControlType.Image)){
+            var parent=TreeWalker.ControlViewWalker.GetParent(el);
+            if(parent!=null&&parent.Current.ControlType==ControlType.Button){
+                el=parent;
+                info=el.Current;
+            }
+        }
         string label=info.Name??"";
         bool edit=info.ControlType==ControlType.Edit;
-        bool address=edit&&InputRules.Has(label,@"address|endere[çc]o|URL|location bar");
+        bool address=edit&&InputRules.Has(label,@"address|endere[Ã§c]o|URL|location bar");
         if(!info.IsEnabled&&!edit)throw new Reobserve("That control is disabled.");
         bool unsafeField=info.IsPassword||edit&&InputRules.Has(label,@"password|passcode|senha|card number|security code|verification code|payment|credit card|api key|one.time code");
         bool link=info.ControlType==ControlType.Hyperlink;
@@ -177,18 +192,27 @@ internal sealed partial class Desktop
             pattern is ValuePattern v&&!v.Current.IsReadOnly;
         bool canvas=info.ControlType==ControlType.Document||info.ControlType==ControlType.DataItem||
             hasCaret||valueEditor||info.ControlType==ControlType.Pane&&el.TryGetCurrentPattern(TextPattern.Pattern,out _);
-        return new(edit||canvas,address,canvas,unsafeField,HashCode.Combine(info.ControlType.Id,label,info.AutomationId,info.BoundingRectangle),info.BoundingRectangle,string.Join(".",el.GetRuntimeId()??[]),link,text);
+        // Controls that do the same thing wherever they are pressed. Text fields, sliders,
+        // lists and split buttons are left out because the exact point matters there.
+        bool whole=point!=null&&!edit&&!canvas&&(link||info.ControlType==ControlType.Button||
+            info.ControlType==ControlType.CheckBox||info.ControlType==ControlType.RadioButton||
+            info.ControlType==ControlType.TabItem||info.ControlType==ControlType.MenuItem);
+        return new(edit||canvas,address,canvas,unsafeField,HashCode.Combine(info.ControlType.Id,label,info.AutomationId,info.BoundingRectangle),info.BoundingRectangle,string.Join(".",el.GetRuntimeId()??[]),link,text,whole,edit&&!address,info.ControlType==ControlType.Button){
+            WritableDocument=info.ControlType==ControlType.Document&&valueEditor,
+            DragItem=point!=null&&DragItemType(info.ControlType)
+        };
     }
-    async Task<Field> Target(WindowContext ctx,Point? point=null){
+    async Task<Field> Target(WindowContext ctx,Point? point=null,bool dragging=false){
         try{
             Field field;
             if(AccessGate.Stuck(ctx.Pid))field=Unread(ctx.Window,point);
             else{
-                var reading=Task.Run(()=>CheckElement(ctx.Window,point),stop);
+                bool button=point!=null&&ClickEvidence?.RequiresButton==true;
+                var reading=Task.Run(()=>CheckElement(ctx.Window,point,button),stop);
                 try{field=await reading.WaitAsync(TimeSpan.FromSeconds(2),stop);}
                 catch(TimeoutException)when(AccessGate.Abandon(ctx.Pid,Web(ctx),reading)){Blind();field=Unread(ctx.Window,point);}
             }
-            Guard(ctx.Window);Refresh(ctx);
+            Guard(ctx.Window,dragging);Refresh(ctx);
             if(field.Sensitive)throw new Reobserve("That field takes a password or card detail. Leave it for the user, finish everything else and say what remains.");
             return field;
         }catch(Exception e)when(e is ElementNotAvailableException or COMException or TimeoutException){
@@ -209,69 +233,262 @@ internal sealed partial class Desktop
     }
     // Streamed prefix may start a hover. Never press buttons or keys here.
     // Pointer() still runs the full fresh layout and target checks after completion.
-    internal async Task<Point> Approach(WindowContext ctx,Frame reference,VisualAction a,CancellationToken cancel){
+    // Keep speculative state on the decision that started it. A rejected
+    // plan must not provide a target or timing to the next decision.
+    internal sealed record ApproachResult(WindowContext Owner,Point Point,Field? Target,Point Position,long? Arrived){
+        internal long? ArrivalFor(WindowContext owner,Point start,Point end,Field current)=>
+            Owner==owner&&Point==end&&Position==end&&start==end&&Target is {Whole:false}&&
+            VerifiedLanding(Target,current)?Arrived:null;
+    }
+    internal static bool VerifiedLanding(Field before,Field after)=>
+        before is {Sensitive:false,RuntimeId.Length:>0}&&before==after&&
+        !before.Area.IsEmpty&&before.Area.Width>0&&before.Area.Height>0;
+    static bool MatchesTarget(Field before,Field after){
+        // Overlapping geometry alone cannot prove that a replacement button is safe.
+        if(before.RuntimeId.Length>0||after.RuntimeId.Length>0)
+            return before.RuntimeId==after.RuntimeId&&SameControl(before,after);
+        return before.Identity==after.Identity&&SameControl(before,after);
+    }
+    async Task ConfirmTarget(WindowContext ctx,Point p,Field before,bool final=false){
+        var current=await Target(ctx,p);
+        if(final&&before.Button)ClickEvidence?.RequireButton(current,p);
+        if(!MatchesTarget(before,current)||final&&before.Identity!=current.Identity)
+            throw new Reobserve("Target changed before press. Inspect the replacement.");
+    }
+    internal async Task<ApproachResult> Approach(WindowContext ctx,Frame reference,VisualAction a,CancellationToken cancel){
         var p=Locate(reference,a.X!.Value,a.Y!.Value);
         Guard(ctx.Window);
         if(!ctx.Alive||!reference.SameWindow()||!Hits(ctx.Window,p))
             throw new Reobserve("Target changed before approach.");
-        await Move(ctx.Window,p,wheel:a.Op=="scroll",cancel:cancel);
-        return p;
+        var resting=Cursor.Position;
+        var before=human!=null&&a.Op is "click" or "doubleClick"?await Target(ctx,p):null;
+        cancel.ThrowIfCancellationRequested();
+        Guard(ctx.Window);CheckPointer(resting);
+        if(before is {Whole:true}||ClickEvidence?.RequiresButton==true){
+            // Hover can recolor buttons and open menus. Prefetch the control
+            // identity here, then make one aimed movement alongside the fresh
+            // layout check once the complete plan has arrived.
+            return new(ctx,p,before,resting,null);
+        }
+        await Move(ctx.Window,p,wheel:a.Op=="scroll",cancel:cancel,
+            feedback:before==null?null:()=>ConfirmTarget(ctx,p,before));
+        return new(ctx,p,before,p,before==null?null:Environment.TickCount64);
     }
-    internal async Task Pointer(WindowContext ctx,Frame reference,VisualAction a,bool liveWheel=false){
+    // Chooses where inside a control to press. Any doubt keeps the exact requested point.
+    // The pixels around it were compared for the request, so stay within that region too.
+    internal static (Point End,Rectangle? Room) PlanAim(HumanInput hand,Frame reference,Point p,Point resting,Field? field){
+        if(field is not {Whole:true,Sensitive:false,Edit:false}||field.RuntimeId.Length==0||field.Area.IsEmpty||!double.IsFinite(field.Area.Width+field.Area.Height))return (p,null);
+        var area=Rectangle.FromLTRB((int)Math.Ceiling(field.Area.Left),(int)Math.Ceiling(field.Area.Top),(int)field.Area.Right,(int)field.Area.Bottom);
+        if(!reference.Bounds.Contains(area)||HumanInput.Interior(area) is not {} room||!room.Contains(p))return (p,null);
+        var reach=new Size(28*reference.Bounds.Width/reference.ImageSize.Width,16*reference.Bounds.Height/reference.ImageSize.Height);
+        var end=room.Contains(resting)&&Math.Abs(resting.X-p.X)<=reach.Width&&Math.Abs(resting.Y-p.Y)<=reach.Height?
+            resting:hand.Endpoint(p,room,reach);
+        return (end,room);
+    }
+    async Task<(Point End,Rectangle? Room)> Aim(WindowContext ctx,Frame reference,Point p,Task<Field> hit){
+        var resting=Cursor.Position;
+        async Task<Field?> Soon(Task<Field> reading){
+            if(await Task.WhenAny(reading,Task.Delay(180,stop))!=reading){stop.ThrowIfCancellationRequested();return null;}
+            // The caller awaits the same reading and reports its failure.
+            return reading.IsCompletedSuccessfully?reading.Result:null;
+        }
+        var field=await Soon(hit);
+        Guard(ctx.Window);CheckPointer(resting);
+        var (end,room)=PlanAim(human!,reference,p,resting,field);
+        if(end!=p){
+            // A wrapped link or an overlapping control can leave a hole in the bounds.
+            var other=Hits(ctx.Window,end)?await Soon(Target(ctx,end)):null;
+            Guard(ctx.Window);CheckPointer(resting);
+            if(other==null||field==null||!VerifiedLanding(field,other))return (p,null);
+        }
+        return (end,room);
+    }
+    // Where to hold the pointer for an automatic reading step, in image coordinates.
+    // Another place is used only when it scrolls the same pane as the usual one.
+    internal async Task<Point> ReadingPoint(WindowContext ctx,Frame frame){
+        var usual=new Point(frame.ImageSize.Width*2/5,frame.ImageSize.Height*2/3);
+        if(human==null||AccessGate.Stuck(ctx.Pid))return usual;
+        Point[] others=[..Enumerable.Range(0,3).Select(_=>human.ReadingPoint(frame.ImageSize))];
+        var search=Task.Run(()=>{
+            string? Pane(Point image){
+                var at=Locate(frame,image.X,image.Y);
+                if(!Hits(ctx.Window,at))return null;
+                var el=AutomationElement.FromPoint(new System.Windows.Point(at.X,at.Y));
+                for(int i=0;i<40&&el!=null;i++,el=TreeWalker.ControlViewWalker.GetParent(el)){
+                    var type=el.Current.ControlType;
+                    // The wheel changes the value of these instead of scrolling the page.
+                    if(type==ControlType.Edit||type==ControlType.ComboBox||type==ControlType.Slider||type==ControlType.Spinner||type==ControlType.List)return null;
+                    if(type==ControlType.Document||el.TryGetCurrentPattern(ScrollPattern.Pattern,out var found)&&
+                        found is ScrollPattern scroll&&scroll.Current.VerticallyScrollable)
+                        return string.Join(".",el.GetRuntimeId()??[]);
+                }
+                return null;
+            }
+            if(Pane(usual) is not {Length:>0} home)return usual;
+            foreach(var other in others)if(Pane(other)==home)return other;
+            return usual;
+        },stop);
+        if(await Task.WhenAny(search,Task.Delay(400,stop))!=search||!search.IsCompletedSuccessfully){
+            stop.ThrowIfCancellationRequested();return usual;
+        }
+        return search.Result;
+    }
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(nint window);
+    // Browsers move 100 page pixels for a standard three-line wheel tick.
+    // Zero when Windows is set to scroll whole pages.
+    internal static double TickHeight(WindowContext ctx,Frame frame)=>
+        Math.Max(0,SystemInformation.MouseWheelScrollLines)*100d/3*GetDpiForWindow(ctx.Window)/96*frame.ImageSize.Height/Math.Max(1,frame.Bounds.Height);
+    internal int ReadingTicks(WindowContext ctx,Frame frame)=>human?.ReadingTicks(frame.ImageSize.Height*.82,TickHeight(ctx,frame))??5;
+    // Set only after a verified landing and release on the original editor.
+    internal int RefocusPreparation{get;private set;}
+    internal async Task Pointer(WindowContext ctx,Frame reference,VisualAction a,bool liveWheel=false,bool conditional=false,FormEntry? form=null,bool finalButton=false,WordPair? wordPair=null,TransferPlan? transfer=null,ScanPair? scan=null,ApproachResult? prior=null,WheelTrail? trail=null){
+        RefocusPreparation=0;
+        long approachStart=Environment.TickCount64;
         FollowedLink=false;
         var h=ctx.Window;
         var p=Locate(reference,a.X!.Value,a.Y!.Value);
         if(!Screen.AllScreens.Any(s=>s.Bounds.Contains(p)))throw new Reobserve("Point outside the screen.");
         Guard(h);
         if(!Hits(h,p))throw new Reobserve("Control is occluded.");
+        var startPoint=Cursor.Position;
+        Field? plannedDrop=null;
+        if(a.Op=="drag"&&(human!=null||pace==Pace.Robot)){
+            // Bind the destination before entering the source hover state.
+            var end=Locate(reference,a.X2!.Value,a.Y2!.Value);
+            if(!Hits(h,end))throw new Reobserve("Drag end outside window.");
+            plannedDrop=await Target(ctx,end);
+            Guard(h);CheckPointer(startPoint);
+        }
         var hit=a.Op is not ("scroll" or "move")?Target(ctx,p):null;
+        if(a.Op=="click"&&ClickEvidence is {RequiresButton:true} proof){
+            proof.RequireButton(await hit!,p);
+            Guard(h);CheckPointer(startPoint);
+        }
+        if(form!=null){
+            if(a.Op!="click"||hit==null||form.Owner!=ctx||!SameAnchor(finalButton?form.Button:form.Editor,await hit))
+                throw new Reobserve("Form target changed. Inspect the current view before proceeding.");
+            if(finalButton)await VerifyForm(ctx,form,true);
+            Guard(h);CheckPointer(startPoint);
+        }
+        if(transfer!=null)transfer.RequireField(ctx,hit==null?null:await hit);
+        if(prior is {Target:not null} early&&early.Owner==ctx&&early.Point==p&&hit!=null){
+            var current=await hit;
+            if(!MatchesTarget(early.Target,current)||early.Target.Whole&&early.Target.Identity!=current.Identity)
+                throw new Reobserve("Target replaced during early approach.");
+        }
+        Rectangle? room=null;
+        if(human!=null&&hit!=null&&a.Op=="click")(p,room)=await Aim(ctx,reference,p,hit);
         var verify=liveWheel&&a.Op=="scroll"?VerifyLive(ctx,reference,a):Look(ctx,check:false);
-        await Task.WhenAll(Move(h,p,wheel:a.Op=="scroll"),verify,hit is null?Task.CompletedTask:hit);
+        async Task Sample(){await ConfirmTarget(ctx,p,await hit!);}
+        // Instant movement can paint a hover state before a pending screen
+        // read. Finish that read first, then verify the live control at landing.
+        long? arrived=null;
+        async Task TravelToTarget(){
+            await Move(h,p,wheel:a.Op=="scroll",room:room,feedback:human!=null&&hit!=null?Sample:null);
+            // Start only once movement and device feedback have completed.
+            if(human!=null&&hit!=null)arrived=Environment.TickCount64;
+        }
+        await Task.WhenAll(pace==Pace.Robot?Task.CompletedTask:TravelToTarget(),verify,hit is null?Task.CompletedTask:hit);
         var actual=await verify;
         if(!Stable(reference,actual,a))throw new Reobserve("Target moved. Remaining commands discarded.");
-        if(a.Op=="move")return;
-        if(hit!=null&&!SameControl(await hit,await Target(ctx,p)))throw new Reobserve("Control changed during approach.");
+        if(pace==Pace.Robot){
+            Guard(h);CheckPointer(startPoint);
+            await TravelToTarget();
+        }
+        if(a.Op=="move"){
+            if(pace==Pace.Robot){
+                // Observe the landed hover, including controls that open a menu.
+                await Target(ctx,p);
+                Check(ctx,p);
+            }
+            return;
+        }
+        var landed=hit==null?null:await Target(ctx,p);
+        if(a.Op=="click")ClickEvidence?.RequireButton(landed,p);
+        if(hit!=null&&!(human==null&&pace!=Pace.Robot?SameControl(await hit,landed!):MatchesTarget(await hit,landed!)))
+            throw new Reobserve("Control changed during approach.");
+        if(plannedDrop!=null&&hit!=null&&!SameDragTarget(await hit,landed!))
+            throw new Reobserve("Drag source unavailable or replaced.");
+        if(pace==Pace.Robot&&hit!=null&&(await hit).Identity!=landed!.Identity)
+            throw new Reobserve("Control identity changed at landing.");
+        if(human!=null&&landed!=null&&hit!=null&&a.Op is "click" or "rightClick" or "doubleClick"){
+            var expected=await hit;
+            arrived=VerifiedLanding(expected,landed)?prior?.ArrivalFor(ctx,startPoint,p,expected)??arrived:null;
+        }
+        async Task Confirm(){
+            transfer?.RequireField(ctx,landed);
+            if(form!=null){
+                if(landed==null||!SameAnchor(finalButton?form.Button:form.Editor,landed))
+                    throw new Reobserve("Form target was replaced. No click sent.");
+                if(finalButton)await VerifyForm(ctx,form,true);
+            }
+            await ConfirmTarget(ctx,p,landed!,true);
+            if(conditional&&!await ReturnTarget(ctx,p))
+                throw new Reobserve("The interrupted editor changed before the return click.");
+            // Latch before the down event. A cancellation during the hold
+            // still releases the button and can complete the submission.
+            if(RequestedWord!=null)await GuardWordPointer(a,landed,plannedDrop);
+            if(wordPair!=null){
+                await BindWordPair(wordPair,ctx,landed!,p);
+                if(wordPair.Bound)await ConfirmTarget(ctx,p,landed!,true);
+            }
+            if(landed!=null)RefuseRepeat(ctx,landed,a);
+            if(finalButton)form?.OnFinalCommit?.Invoke();
+        }
         FollowedLink=hit!=null&&(await hit).Link;
         Check(ctx,p);
         switch(a.Op){
             case "scroll":
-                if(human!=null){
-                    await Task.Delay(human.BeforeScroll(),stop);
-                    int amount=a.Amount!.Value;
-                    for(int tick=0;tick<Math.Abs(amount);tick++){
-                        Check(ctx,p);
-                        Send(new Input{MouseFlags=0x800,Wheel=Math.Sign(amount)*120});
-                        if(tick+1<Math.Abs(amount))await Task.Delay(human.WheelGap(),stop);
-                    }
-                }else Send(new Input{MouseFlags=0x800,Wheel=a.Amount!.Value*120});
+                await Wheel(ctx,p,a.Amount!.Value,scan,reference,trail);
                 break;
             case "drag":
                 var end=Locate(reference,a.X2!.Value,a.Y2!.Value);
-                if(!Hits(h,end))throw new Reobserve("Drag end outside window.");
-                await Target(ctx,end);
-                if(human!=null){await Task.Delay(human.BeforeClick(),stop);Check(ctx,p);}
-                Guard(h);CheckPointer(p);
-                Send(new Input{MouseFlags=2});
-                try{
-                    // Grip before moving and settle before letting go.
-                    if(human!=null)await Task.Delay(human.Grip(),stop);
-                    await Move(h,end,true);
-                    if(human!=null){await Task.Delay(human.Grip(),stop);Guard(h,true);CheckPointer(end);}
-                }finally{Send(new Input{MouseFlags=4});}
+                await Drag(ctx,reference,p,end,landed,plannedDrop,Confirm);
                 break;
             case "rightClick":
-                await Press(ctx,p,8,16);
+                await Press(ctx,p,8,16,confirm:Confirm,arrived:arrived);
                 Metrics.Clicked();break;
             default:
                 bool twice=a.Op=="doubleClick";
-                await Click(ctx,p,twice);
+                await Click(ctx,p,twice,confirm:Confirm,arrived:arrived);
+                if(finalButton&&form!=null)form.BeforePress=actual;
+                if(form!=null&&!finalButton&&human!=null)
+                    form.ApproachMs=(int)Math.Clamp(Environment.TickCount64-approachStart,0,280);
+                if(a.Op=="click"&&human?.Behavior is {CanResumeRhythm:true}&&
+                   resumeBoundary is {ExactAtReview:true,Sent:>0} work&&ctx==work.Owner&&
+                   landed is {Edit:true,Address:false}&&landed.RuntimeId==work.Editor.RuntimeId&&
+                   landed.Identity==work.Editor.Identity&&landed.Area==work.Editor.Area)
+                    RefocusPreparation=(int)Math.Clamp(Environment.TickCount64-approachStart,0,280);
                 if(twice){
-                    await Task.Delay(human?.DoubleClickGap()??62,stop);Guard(h);CheckPointer(p);
+                    if(pace!=Pace.Robot)await Task.Delay(human?.DoubleClickGap()??62,stop);
+                    Guard(h);CheckPointer(p);
                     if(!ctx.Alive||!Hits(h,p))throw new Reobserve("Second click cancelled.");
-                    await Click(ctx,p,twice,second:true);
+                    await Click(ctx,p,twice,second:true,confirm:Confirm);
+                    if(wordPair?.Bound==true)await SealWordPair(wordPair,ctx,p);
                 }
+                if(pace==Pace.Robot&&landed is {Edit:true,Address:false,RuntimeId.Length:>0}&&(Web(ctx)||landed.PlainEdit))
+                    await AwaitEditorFocus(ctx,p,landed);
                 break;
         }
+    }
+    // Native controls and browsers may briefly retain capture during a focus
+    // change. Only poll the exact editor just clicked. No key is sent here.
+    async Task AwaitEditorFocus(WindowContext owner,Point point,Field expected){
+        long deadline=Environment.TickCount64+350;
+        do{
+            Check(owner,point);
+            var info=new GuiInfo{Size=Marshal.SizeOf<GuiInfo>()};
+            if(!GetGUIThreadInfo(0,ref info)||info.Active!=owner.Window||info.Menu!=0||info.Move!=0)break;
+            if(info.Capture==0&&info.Focus!=0){
+                var current=await Target(owner);
+                Check(owner,point);
+                if(current.Edit&&current.RuntimeId==expected.RuntimeId&&current.Area==expected.Area)return;
+            }else{
+                if(info.Capture!=0&&GetAncestor(info.Capture,2)!=owner.Window)break;
+                await Task.Yield();
+            }
+        }while(Environment.TickCount64<deadline);
+        throw new Reobserve("Clicked editor did not acquire focus. No keys sent.");
     }
     internal static bool SameEditorRegion(System.Windows.Rect before,System.Windows.Rect after,Rectangle child){
         if(before.IsEmpty||before.Width<=0||before.Height<=0)return false;
@@ -292,6 +509,53 @@ internal sealed partial class Desktop
         if(split>0)title=title[..split];
         return title.Length>0&&sent.StartsWith(title,StringComparison.Ordinal);
     }
+    // Several browser editors can share one native HWND. Reconfirm the actual
+    // accessibility node. Values stay local and only for a field known to start empty.
+    internal enum EntryStatus { Lost, Empty, Present, Mismatch, Pending }
+    internal static EntryStatus EntryProgress(string expected,int count,string actual){
+        var dispatched=expected.AsSpan(0,count);
+        if(dispatched.SequenceEqual(actual.AsSpan()))return EntryStatus.Present;
+        return dispatched.StartsWith(actual.AsSpan(),StringComparison.Ordinal)?EntryStatus.Pending:EntryStatus.Mismatch;
+    }
+    static EntryStatus ProbeEntry(string id,string? expected,int count,bool inspect,WordRange? range=null,NativeInsertion? insertion=null,InlineInsertion? inline=null){
+        try{
+            var node=AutomationElement.FocusedElement;
+            if(node==null||string.Join(".",node.GetRuntimeId()??[])!=id||
+               !node.Current.IsEnabled||node.Current.IsPassword)return EntryStatus.Lost;
+            if(insertion!=null){
+                if(!node.Current.HasKeyboardFocus||node.Current.IsOffscreen)return EntryStatus.Lost;
+                if(insertion.Inspect(node,expected,count) is {} result)return result;
+            }
+            if(inline!=null){
+                if(!node.Current.HasKeyboardFocus||node.Current.IsOffscreen)return EntryStatus.Lost;
+                if(inline.Inspect(node,expected,count) is {} checkedRange)return checkedRange;
+            }
+            if(range is {Selected.Length:>0}){
+                if(!node.Current.HasKeyboardFocus||node.Current.IsOffscreen||ReadWord(node) is not {} current)
+                    return EntryStatus.Lost;
+                return range.Progress(current,expected,count);
+            }
+            if(!inspect||node.Current.ControlType!=ControlType.Edit||
+               !node.TryGetCurrentPattern(ValuePattern.Pattern,out var raw)||raw is not ValuePattern value)
+                return expected==null?EntryStatus.Present:EntryStatus.Lost;
+            var actual=value.Current.Value;
+            if(expected==null)return actual==""?EntryStatus.Empty:EntryStatus.Present;
+            if(range!=null){
+                if(actual==range.Line&&count>0&&range.Selected!=expected[..count])return EntryStatus.Pending;
+                if(actual.Length<range.Left.Length+range.Right.Length||!actual.StartsWith(range.Left,StringComparison.Ordinal)||
+                   !actual.EndsWith(range.Right,StringComparison.Ordinal))return EntryStatus.Mismatch;
+                actual=actual[range.Left.Length..^range.Right.Length];
+            }
+            return EntryProgress(expected,count,actual);
+        }catch(Exception ex)when(ex is InvalidOperationException or ElementNotAvailableException or COMException){
+            return EntryStatus.Lost;
+        }
+    }
+    internal static string EntryRecovery(bool empty,int sent,int total,bool space)=>
+        $"Entry interrupted after {sent} of {total} UTF-16 units dispatched. Check the partial edit. "+
+        (space?"The last dispatched character was a space. ":"")+
+        (empty?"The field started empty. Verify its current contents and availability. Preserve an intact prefix. Replace only a confirmed incorrect partial entry of your own.":
+        "Preserve existing content. Do not repeat the full entry.");
     internal static int YieldEvery(Pace speed)=>speed switch{Pace.Detailed=>1,Pace.Humanized=>1,Pace.Quick=>8,_=>4};
     internal async Task<bool> AddressReady(WindowContext ctx,string expected){
         // Suggestions and accessibility values can lag the final SendInput event.
@@ -345,14 +609,18 @@ internal sealed partial class Desktop
     internal string AddressNote{get;private set;}="";
     internal bool TypedAddress{get;private set;}
     Field? confirmedAddress,typedField;
-    internal async Task Keyboard(WindowContext ctx,VisualAction a,Bitmap? capture,bool addressOnly=false){
+    internal async Task Keyboard(WindowContext ctx,VisualAction a,Bitmap? capture,bool addressOnly=false,long? entryStart=null,bool conditional=false,FormEntry? form=null,int directLead=0,Action<EntryProof>? confirmEntry=null,WordPair? wordPair=null,TransferPlan? transfer=null){
+        TextTransferNote=null;LastTransferSite=null;
         TypedAddress=false;typedField=null;
         var expectedAddress=confirmedAddress;
         confirmedAddress=null;
         var h=ctx.Window;
         Guard(h);
         var key=a.Value?.ToLowerInvariant();
+        if(transfer!=null&&Popups(h).Count>0)throw new Handoff("A menu interrupted the text transfer.");
+        if(conditional&&Popups(h).Count>0)throw new Reobserve("A popup interrupted the return to typing.");
         // An open menu holds the keyboard. It has no editable field to verify.
+        if(RequestedWord!=null&&Popups(h).Count>0)throw new Reobserve("The original editor is covered by a menu.");
         if(a.Op=="key"&&expectedAddress==null&&MenuKeys.Contains(key!)&&Popups(h).Count>0){await Chord(h,Chords.All[key!]);return;}
         var focus=KeyFocus(h);
         bool navigate=a.Op=="key"&&key is "ctrl+t" or "ctrl+l" or "ctrl+f" or "ctrl+tab" or "ctrl+shift+tab" or "alt+left" or "alt+right" or "tab" or "shift+tab" or "pageup" or "pagedown" or "ctrl+home" or "ctrl+end";
@@ -366,29 +634,119 @@ internal sealed partial class Desktop
             }
             throw new Reobserve("Editor is still changing. Inspect for partial input.");
         }
-        var field=navigate?null:await FocusedField();
+        bool transferTab=transfer!=null&&a.Op=="key"&&key is "tab" or "shift+tab";
+        var field=navigate&&RequestedWord==null&&!transferTab?null:await FocusedField();
+        if(transferTab){
+            transfer!.RequireDeparture(ctx,focus,field,key!);
+            Transfers.CheckCopy();
+        }else if(transfer!=null&&key is not ("ctrl+x" or "ctrl+c")){
+            transfer.RequireField(ctx,field);
+            if(key is "home" or "end" or "ctrl+a")transfer.PinPlacement(focus);
+        }
+        if(RequestedWord!=null)wordTarget.Require(field);
+        if(field!=null)RefuseRepeat(ctx,field,a);
         void Ready(){
             Guard(h);
             if(KeyFocus(h)!=focus||!ctx.Alive)throw new Reobserve("Focus changed. Check for partial input.");
         }
         Ready();
+        if(conditional){
+            if(resumeBoundary is not {ExactAtReview:true} work||work.Owner!=ctx||
+               field is not {Edit:true,Address:false}||field.RuntimeId!=work.Editor.RuntimeId||
+               field.Identity!=work.Editor.Identity||field.Area!=work.Editor.Area||
+               !(PlannedSuffix(a)||a.Op=="key"&&key=="end"&&await ResumeCaret(ctx,work)==CaretState.Elsewhere))
+                throw new Reobserve("The original editor or caret is no longer confirmed. No conditional key sent.");
+            Ready();
+        }
         if(addressOnly&&field is not {Edit:true,Address:true})
             throw new Reobserve("Address bar unavailable. Inspect the window.");
         if(expectedAddress!=null&&(a.Op!="key"||key!="enter"||field?.RuntimeId!=expectedAddress.RuntimeId||field.Text!=expectedAddress.Text))
             throw new Reobserve("Address focus changed. Inspect the active field.");
         if(a.Op=="key"){
-            await Chord(h,Chords.All[key!]);return;
+            if(resumeBoundary is {} partial&&field?.RuntimeId==partial.Editor.RuntimeId&&
+               key is "backspace" or "delete" or "ctrl+x" or "ctrl+v" or "ctrl+z" or "ctrl+y")
+                throw new Reobserve("Preserve the interrupted field. Check its text before making another edit.");
+            bool copy=key is "ctrl+c" or "ctrl+x";
+            if((copy||key=="ctrl+v")&&(AccessGate.Stuck(ctx.Pid)||field==null||field.RuntimeId.StartsWith("window:",StringComparison.Ordinal)))
+                throw new Handoff("Clipboard target unverified.");
+            if(copy||key=="ctrl+v"){
+                await TextShortcut(ctx,field!,focus,key!,Ready,transfer);
+                return;
+            }
+            var atCommand=Cursor.Position;
+            Func<Task>? verifyEnd=null;
+            if(key=="end"&&resumeBoundary is {Insertion:not null} native&&ctx==native.Owner){
+                verifyEnd=async ()=>{
+                    if(field?.RuntimeId!=native.Editor.RuntimeId||
+                       await ResumeCaret(ctx,native) is not (CaretState.AtEnd or CaretState.Elsewhere))
+                        throw new Reobserve("The partial document changed before End. Inspect the current text.");
+                };
+            }
+            await Chord(h,Chords.All[key!],focus,
+                (human?.Behavior!=null||pace==Pace.Robot)&&Web(ctx)&&field is {Edit:true,Address:false}?field.RuntimeId:null,
+                null,verifyEnd);
+            if(pace==Pace.Robot&&key=="end"&&resumeBoundary is {} boundary&&
+               ctx==boundary.Owner&&field?.RuntimeId==boundary.Editor.RuntimeId){
+                // SendInput may finish before the application applies End.
+                // Observe only this explicit key. Never resend or use the
+                // observation as a substitute for GuardResumedText.
+                long began=InteractionTiming.Now;
+                long until=Environment.TickCount64+200;
+                bool pendingEnd=false;
+                while(true){
+                    Ready();CheckPointer(atCommand);
+                    var caret=await ResumeCaret(ctx,boundary);
+                    Ready();CheckPointer(atCommand);
+                    if(caret==CaretState.AtEnd)break;
+                    if(caret!=CaretState.Elsewhere||Environment.TickCount64>=until)
+                        throw new Reobserve("End could not be confirmed. Inspect the editor before resuming.");
+                    pendingEnd=true;
+                }
+                Metrics.Record("resume-end",began);
+                if(pendingEnd)Metrics.Record("resume-end-pending",began);
+            }
+            return;
         }
         if(a.Op=="paste"){
-            if(ctx.App?.LocalEditor!=true||capture==null||field is not {Edit:true})throw new Handoff("Paste requires a verified local editable destination.");
-            Clipboard.SetImage(capture);var sequence=GetClipboardSequenceNumber();
-            await Task.Delay(65,stop);Ready();
-            if(sequence==0||sequence!=GetClipboardSequenceNumber()||!Clipboard.ContainsImage())throw new Handoff("Clipboard changed.");
-            await Chord(h,[17,86]);return;
+            if(ctx.App?.LocalEditor!=true||ctx.App.Name=="Notepad"||capture==null||
+               field is not {Edit:true,Address:false}||field.RuntimeId.Length==0||
+               AccessGate.Stuck(ctx.Pid)||field.RuntimeId.StartsWith("window:",StringComparison.Ordinal))
+                throw new Handoff("Paste requires a verified local image editor.");
+            await PasteImage(ctx,field,focus,capture);
+            return;
         }
         if(field is not {Edit:true})throw new Reobserve("Focus an editable area before typing.");
         var value=a.Value!;
-        if(human!=null){await Task.Delay(human.TypeStart(),stop);Ready();}
+        var origin=entryOrigin;
+        if(wordPair!=null){
+            wordPair.Require(ctx,focus,field,Cursor.Position);
+            if(!wordPair.Selected||RequestedWord==null||!ctx.Valid||resumeBoundary!=null)
+                throw new Handoff("Original selection unavailable. No replacement sent.");
+        }
+        if(RequestedWord!=null&&(field.Address||!RequestedWord.MatchesInput(value)||resumeBoundary!=null))
+            throw new Reobserve("Use only the requested replacement in the selected document text. No text sent.");
+        if(human!=null){
+            int desired=human.TypeStart();
+            int remaining=InputPacing.EntryRemaining(desired,entryStart,Environment.TickCount64);
+            int prepared=InputPacing.FormPreparation(human,form,value,entryStart,remaining);
+            remaining-=prepared;
+            int direct=InputPacing.DirectRemaining(remaining,directLead,
+                !entryStart.HasValue&&!conditional&&!addressOnly&&form==null&&resumeBoundary==null&&
+                !field.Address&&!field.Sensitive&&field.RuntimeId.Length>0&&(Web(ctx)||field.PlainEdit));
+            if(direct<remaining)Metrics.Milliseconds("entry-planned",remaining-direct);
+            remaining=direct;
+            if(prepared>0)Metrics.Milliseconds("form-preparation",prepared);
+            if(entryStart.HasValue){
+                Metrics.Milliseconds("entry-overlap",desired-remaining);
+                if(resumeBoundary is {} work&&ctx==work.Owner&&field.RuntimeId==work.Editor.RuntimeId&&
+                   FollowsPrefix(work.Command,work.Sent,value))
+                    Metrics.Milliseconds("resume-overlap",desired-remaining);
+            }
+            long preparation=InteractionTiming.Now;
+            if(remaining>0)await Task.Delay(remaining,stop);
+            Metrics.Record("entry-prepare",preparation);
+            Ready();
+        }
         bool addressInput=field.Address&&Web(ctx);
         if((Web(ctx)||field.Address||!field.Multiline)&&value.IndexOfAny(['\n','\t'])>=0)
             throw new Reobserve("This field requires plain single-line input.");
@@ -398,62 +756,331 @@ internal sealed partial class Desktop
         int sinceBoundary=0;
         bool rebound=false;
         int typed=0;
-        foreach(var c in value){
-            Guard(h);
-            if(pointer!=Cursor.Position)throw new InteractionChangedException("Pointer moved during typing.");
-            if(!ctx.Valid){
-                // A burst may cause several asynchronous caption updates.
-                await Task.Delay(30,stop);
-                Guard(h);
-                var updated=Refresh(ctx);
-                if(focus!=KeyFocus(h)||field.RuntimeId.Length==0)
-                    throw new Reobserve($"Window changed after {typed} characters. Inspect partial input.");
-                var same=await Target(updated);
-                if(!same.Edit||same.Address!=field.Address||same.RuntimeId!=field.RuntimeId||focus!=KeyFocus(h))
-                    throw new Reobserve("Editor identity changed. Check partial input.");
-                if(!SameEditorRegion(field.Area,same.Area,Rectangle.Empty))
-                    throw new Reobserve("Editor region changed. Check partial input.");
-                if(!updated.Alive||pointer!=Cursor.Position)
-                    throw new Reobserve("Editor still changing. Check partial input.");
-                ctx=updated;
+        // A fast switch after SendInput can run before a native edit control
+        // has accepted the final characters. Verify plain, single-field entries
+        // using the same focused value readback as browser editors. Do not
+        // treat a multi-cell plan or a multiline selection as one value.
+        bool nativeDocument=field.WritableDocument&&ctx.App?.LocalEditor==true&&!InSheet(h,focus);
+        bool nativeEntry=!Web(ctx)&&(field.PlainEdit||nativeDocument)&&value.IndexOfAny(['\n','\t'])<0;
+        bool watch=(human?.Behavior!=null||pace==Pace.Robot)&&(Web(ctx)||nativeEntry)&&!addressInput&&field.RuntimeId.Length>0;
+        if(origin!=null&&(!watch||conditional||addressOnly||form!=null))
+            throw new Handoff(FocusCheckpoint.Changed);
+        WordRange? range=await GuardResumedText(ctx,field,value);
+        bool resuming=range!=null;
+        if(resuming){watch=true;Ready();}
+        if(!resuming&&(PreserveWordEdges||RequestedWord!=null)&&!field.Address&&WordReplacement(value)){
+            bool accessible=field.RuntimeId.Length>0&&!field.RuntimeId.StartsWith("window:",StringComparison.Ordinal)&&
+                !AccessGate.Stuck(ctx.Pid);
+            if(!accessible&&(RequireSelectedWord||RequestedWord!=null))
+                throw new Reobserve("Cannot check the selected word in this field. No text sent.");
+            var selection=accessible?await CheckWord(ctx,field,focus,Ready,wordPair,value):null;
+            if(selection!=null){
+                // With a verified separator kept in the document, replacing
+                // "old " with "new " needs only the new word. Do not trim any
+                // other literal or presume that this separator exists.
+                var checkedValue=selection.CheckedLiteral(value);
+                if(checkedValue.Length!=value.Length)Metrics.Record("separator-retained",start);
+                value=checkedValue;
+                range=selection;watch=true;
             }
-            var now=KeyFocus(h);
-            if((separator||now!=focus)&&InSheet(h,now)&&InSheet(h,focus)){
-                focus=now;separator=false;sinceBoundary=0;rebound=false;
-            }else if(separator||now!=focus){
-                // Some controls create an in-place child editor on the first keystroke.
-                // Verify the new child and its screen region before continuing.
-                var next=await FocusedField();
-                if(!next.Edit||next.Sensitive||next.Address!=field.Address||
-                    (!separator&&!(ctx.App?.LocalEditor==true&&!rebound&&sinceBoundary is >=1 and <=4&&
-                        SameEditorRegion(field.Area,next.Area,Frame.Rect(focus)))))
-                    throw new Reobserve($"Typing focus changed after {typed} characters. Inspect partial input.");
-                if(separator)sinceBoundary=0;
-                rebound=!separator;separator=false;
-                field=next;Ready();
-            }
-            int gap=0;
-            if(c is '\n' or '\t'){
-                separator=true;
-                await Chord(h,[c=='\n'?(ushort)13:(ushort)9]);
-            }else if(human!=null&&!char.IsSurrogate(c)){
-                gap=addressInput?human.AddressCharacterGap(value,typed+1):human.CharacterGap(value,typed+1);
-                int hold=human.CharacterHold(gap);
-                gap-=hold;
-                Send(new Input{Kind=1,Character=c,KeyFlags=4});
-                try{await Task.Delay(hold,stop);}
-                finally{Send(new Input{Kind=1,Character=c,KeyFlags=6});}
-            }else Send(new Input{Kind=1,Character=c,KeyFlags=4},new Input{Kind=1,Character=c,KeyFlags=6});
-            Characters++;sinceBoundary++;typed++;
-            // Keep individual SendInput events and all focus checks. Avoid rounding
-            // every character delay up to one whole Windows scheduler tick.
-            if(human!=null){
-                // A surrogate pair is one character. Never pause inside it.
-                if(gap==0&&!char.IsHighSurrogate(c))gap=human.CharacterGap(value,typed);
-                if(gap>0)await Task.Delay(gap,stop);
-            }else if(separator||typed%YieldEvery(pace)==0||typed==value.Length)
-                await Task.Delay(separator?90:pace==Pace.Detailed?28:pace==Pace.Quick?3:6,stop);
         }
+        if(wordPair!=null&&(range==null||!wordPair.Consumed))
+            throw new Handoff("Could not verify the selected word. No replacement sent.");
+        bool empty=false;
+        var priorNative=resuming&&resumeBoundary?.Insertion!=null?resumeBoundary:null;
+        var insertion=priorNative?.Insertion??(watch&&nativeEntry&&range==null&&value.Length<=WordDocumentLimit
+            ?new NativeInsertion(nativeDocument):null);
+        var inline=InlineInsertion.Plan(field,value,nativeDocument,
+            !watch||range!=null||form!=null||focus==0||addressOnly||addressInput||InSheet(h,focus));
+        using var burst=watch&&!field.Address&&!value.Any(c=>char.IsControl(c)||char.IsSurrogate(c))
+            ?MeasureEntry(start):null;
+        async Task CheckEntry(int count,bool first=false,bool held=false,bool shifted=false){
+            void CheckReady(){
+                if(!shifted){Ready();return;}
+                Guard(h,own:[KeyLayout.Shift]);
+                if(KeyFocus(h)!=focus||!ctx.Alive||!ctx.Valid||GetAsyncKeyState(KeyLayout.Shift)>=0)
+                    throw new Reobserve("Editor or Shift changed. Inspect partial input.");
+            }
+            if(!watch)return;
+            var id=field.RuntimeId;
+            EntryStatus status;
+            // A script may move the caret without changing any text. Confirm
+            // the current insertion point before every further resumed key,
+            // including a second letter while its partner is held.
+            var boundary=resuming&&priorNative==null&&resumeBoundary is {} pending&&count>0&&count<value.Length?
+                new PausedEdit(ctx,pending.Editor,pending.Command,pending.Sent+count,pointer):null;
+            long checkStart=InteractionTiming.Now;
+            try{
+                long deadline=Environment.TickCount64+(held?85:800);
+                do{
+                    var probe=Task.Run(()=>{
+                        // On a native return the protected range is the entire
+                        // original line, including the retained prefix.
+                        var result=priorNative!=null?
+                            ProbeEntry(id,priorNative.Command,priorNative.Sent+count,true,insertion:insertion):
+                            ProbeEntry(id,empty||resuming||inline?.Bound==true||range!=null&&!first?value:null,
+                                count,first||empty||range!=null,range,insertion,inline);
+                        if(first&&origin!=null){
+                            try{origin.Require(ctx,focus,field,ReadSelection(id,true));}
+                            catch(Reobserve){throw new Handoff(FocusCheckpoint.Changed);}
+                        }
+                        if(result==EntryStatus.Present&&boundary!=null&&InspectCaret(boundary)!=CaretState.AtEnd)
+                            return EntryStatus.Lost;
+                        // The page can disable the editor between reading
+                        // IsEnabled and reading the value for the last key.
+                        // Confirm focus again *after* the value readback.
+                        if((pace==Pace.Robot||insertion?.Bound==true||inline?.Bound==true||range is {Selected.Length:>0})&&(result is EntryStatus.Present or EntryStatus.Empty)&&
+                           ProbeEntry(id,null,0,false)==EntryStatus.Lost)return EntryStatus.Lost;
+                        return result;
+                    },stop);
+                    status=await probe.WaitAsync(TimeSpan.FromMilliseconds(Math.Max(1,deadline-Environment.TickCount64)),stop);
+                    CheckReady();
+                    if(pointer!=Cursor.Position)throw new OperatorIntervention("Pointer moved during input verification.");
+                    // Accessibility sometimes trails SendInput by a frame. Only
+                    // observe an intact shorter prefix. Never resend a character.
+                }while(status==EntryStatus.Pending&&!held&&Environment.TickCount64<deadline);
+            }catch(TimeoutException){status=EntryStatus.Lost;}
+            finally{burst?.Checked(checkStart,InteractionTiming.Now);}
+            CheckReady();
+            if(pointer!=Cursor.Position)throw new OperatorIntervention("Pointer moved during input verification.");
+            if(first){
+                if(wordPair!=null){
+                    wordPair.ConfirmFirst(ctx,KeyFocus(h),field,Cursor.Position,status);
+                    if(!ctx.Valid||Popups(h).Count>0)throw new Handoff("Editor changed before replacement.");
+                }
+                empty=range==null&&status==EntryStatus.Empty;
+                if(inline?.Bound!=true)inline=null;
+                if(insertion?.Bound!=true){
+                    insertion=null;
+                    // No readback contract for an existing rich document.
+                    // Keep its original focus guards and visual verification.
+                    if(nativeDocument&&range==null&&inline==null)watch=false;
+                }
+            }
+            if(status is EntryStatus.Mismatch or EntryStatus.Lost or EntryStatus.Pending){
+                // A held sequence is unwound by Roll's finally before any wait.
+                if(resuming&&resumeBoundary is {} prior&&count>0){
+                    int totalSent=prior.Sent+count;
+                    pausedEdit=new(ctx,field,prior.Command,totalSent,pointer,prior.Insertion);
+                    resumeBoundary=null;
+                    throw new Reobserve(EntryRecovery(true,totalSent,prior.Command.Length,prior.Command[totalSent-1]==' '));
+                }
+                if(empty&&count>0)pausedEdit=new(ctx,field,value,count,pointer,insertion);
+                throw new Reobserve(EntryRecovery(empty,count,value.Length,count>0&&value[count-1]==' '));
+            }
+        }
+        await CheckEntry(0,first:true);
+        entryOrigin=null;
+        if(form!=null){
+            if(!empty||!SameAnchor(form.Editor,field)||value!=form.Literal)
+                throw new Reobserve("The planned editor is not empty or changed. Inspect before entering text.");
+            await VerifyForm(ctx,form,false);
+            Ready();
+        }
+        // The planner has selected the exact suffix and GuardResumedText checked
+        // the insertion point. Let the first two single presses prove progress
+        // before allowing fluent timing for the remainder of this literal only.
+        var returning=resuming&&human?.Behavior is {CanResumeRhythm:true}&&!addressInput&&
+            resumeBoundary is {ExactAtReview:true,Sent:>0}&&value.Length>2&&
+            !value.Any(ch=>char.IsSurrogate(ch)||char.IsControl(ch))?resumeBoundary:null;
+        var originalLayout=returning!=null?KeyLayout.Of(focus):default;
+        bool originalCaps=returning!=null&&KeyLayout.CapsLock;
+        bool recovered=false;
+        bool exactField=watch&&empty&&range==null&&!addressInput&&!value.Any(ch=>char.IsControl(ch)||char.IsSurrogate(ch));
+        if(resuming&&resumeBoundary is {} originalEntry)
+            attempt?.Arm(field,originalEntry.ExactAtReview,originalEntry.Command,originalEntry.Sent,originalEntry.Insertion);
+        else attempt?.Arm(field,watch&&range==null&&inline==null&&!addressInput&&!addressOnly,value,0,insertion);
+        burst?.Prepare(value,exactField&&form==null&&!resuming);
+        int ReleaseDelay(int remaining,int planned=0){
+            int delay=InputPacing.ReleaseAfterEntry(human!,remaining,typed==value.Length,exactField,form,value);
+            if(delay<remaining)Metrics.Milliseconds("entry-tail-removed",remaining-delay);
+            return burst?.BeforeCheck(planned,delay)??delay;
+        }
+        using var typingPrecision=range==null&&!addressInput?TypingTimer(value,exactField):null;
+        DraftCorrection? correction=null;
+        nint draftLayout=0;
+        if(AllowDraftCorrections&&human?.Behavior!=null&&nativeEntry&&watch&&!resuming&&!conditional&&
+           !addressOnly&&form==null&&transfer==null&&wordPair==null&&range==null&&!rebound&&
+           focus!=0&&Hidden.Length==0&&!AccessGate.Stuck(ctx.Pid)&&!KeyLayout.CapsLock&&
+           (ClassOf(focus)!="Edit"||GetAncestor(focus,1)==h&&ClassOf(h)=="Notepad")&&
+           (insertion?.Bound==true||inline?.Bound==true)&&DraftCorrection.Document(ctx.App,field,ClassOf(focus))){
+            draftLayout=KeyLayout.Of(focus);
+            correction=DraftCorrection.Choose(human,value,c=>KeyLayout.Find(c,draftLayout,false));
+        }
+        int beforeEntry=Characters;
+        long delivery,deliveredAt;
+        try{
+            while(typed<value.Length){
+                char c=value[typed];
+                Guard(h);
+                if(pointer!=Cursor.Position)throw new OperatorIntervention("Pointer moved during typing.");
+                if(typed==0&&origin!=null&&(!ctx.Valid||KeyFocus(h)!=focus))
+                    throw new Handoff(FocusCheckpoint.Changed);
+                if(wordPair!=null&&(KeyFocus(h)!=focus||typed==0&&!ctx.Valid))
+                    throw new Handoff("Editor changed during replacement. Check for partial text.");
+                if(!ctx.Valid){
+                    // A burst may cause several asynchronous caption updates.
+                    await Task.Delay(30,stop);
+                    Guard(h);
+                    var updated=Refresh(ctx);
+                    if(focus!=KeyFocus(h)||field.RuntimeId.Length==0)
+                        throw new Reobserve($"Window changed after {typed} characters. Inspect partial input.");
+                    var same=await Target(updated);
+                    if(!same.Edit||same.Address!=field.Address||same.RuntimeId!=field.RuntimeId||focus!=KeyFocus(h))
+                        throw new Reobserve("Editor identity changed. Check partial input.");
+                    if(!SameEditorRegion(field.Area,same.Area,Rectangle.Empty))
+                        throw new Reobserve("Editor region changed. Check partial input.");
+                    if(!updated.Alive||pointer!=Cursor.Position)
+                        throw new Reobserve("Editor still changing. Check partial input.");
+                    ctx=updated;
+                }
+                var now=KeyFocus(h);
+                if((insertion?.Bound==true||inline!=null||wordPair!=null)&&now!=focus)
+                    throw new Reobserve("The bound native editor lost focus. Inspect partial text.");
+                if((separator||now!=focus)&&InSheet(h,now)&&InSheet(h,focus)){
+                    focus=now;separator=false;sinceBoundary=0;rebound=false;
+                }else if(separator||now!=focus){
+                    // Some controls create an in-place child editor on the first keystroke.
+                    // Verify the new child and its screen region before continuing.
+                    var next=await FocusedField();
+                    if(!next.Edit||next.Sensitive||next.Address!=field.Address||
+                        (!separator&&!(ctx.App?.LocalEditor==true&&!rebound&&sinceBoundary is >=1 and <=4&&
+                            SameEditorRegion(field.Area,next.Area,Frame.Rect(focus)))))
+                        throw new Reobserve($"Typing focus changed after {typed} characters. Inspect partial input.");
+                    if(separator)sinceBoundary=0;
+                    rebound=!separator;separator=false;
+                    field=next;Ready();
+                }
+                if((typed>0||inline!=null)&&!char.IsLowSurrogate(c))await CheckEntry(typed);
+                if(correction!=null&&typed==correction.At){
+                    var planned=correction;
+                    correction=null;
+                    // A title refresh may be harmless, but do not begin an
+                    // optional gesture on stale evidence or a new layout.
+                    if(!rebound&&ctx.Valid&&KeyLayout.Of(focus)==draftLayout&&!KeyLayout.CapsLock&&
+                       Hidden.Length==0&&!AccessGate.Stuck(ctx.Pid)&&DraftCorrection.Document(ctx.App,field,ClassOf(focus))){
+                        await CorrectDraft(planned,value,ctx,field,focus,pointer,draftLayout,inline);
+                        typed+=planned.Tail.Length;
+                        sinceBoundary+=planned.Tail.Length;
+                        continue;
+                    }
+                }
+                int gap=0;
+                if(c is '\n' or '\t'){
+                    separator=true;
+                    await Chord(h,[c=='\n'?(ushort)13:(ushort)9]);
+                }else if(human!=null&&!char.IsSurrogate(c)){
+                    var state=human.Behavior;
+                    var layout=KeyLayout.Of(focus);
+                    bool caps=KeyLayout.CapsLock;
+                    if(returning!=null&&(originalLayout!=layout||originalCaps!=caps||returning.Owner!=ctx||
+                       returning.Editor.RuntimeId!=field.RuntimeId||returning.Editor.Area!=field.Area)){
+                        if(typed>0){
+                            pausedEdit=new(returning.Owner,returning.Editor,returning.Command,returning.Sent+typed,pointer,returning.Insertion);
+                            resumeBoundary=null;
+                        }
+                        throw new Reobserve("Editor or layout changed during recovery. Recheck the partial entry.");
+                    }
+                    if(returning!=null&&!recovered&&typed>=2){
+                        // CheckEntry(typed) confirmed both the text and caret.
+                        recovered=true;
+                        Metrics.Record("resume-flow",start);
+                    }
+                    bool letters=state!=null&&(range==null||recovered)&&!addressInput&&field.RuntimeId.Length>0&&
+                        typed+1<value.Length&&char.IsAsciiLetterLower(c)&&char.IsAsciiLetterLower(value[typed+1]);
+                    var stroke=InSheet(h,focus)?null:KeyLayout.Find(c,layout,caps);
+                    var nextKey=letters&&stroke!=null?KeyLayout.Find(value[typed+1],layout,caps):null;
+                    int hold;
+                    if(!addressInput&&!recovered&&!exactField&&
+                       human.InsertionTiming(inline,value,typed,stroke,nextKey) is {} timing){
+                        gap=timing.Gap;hold=timing.Hold;
+                    }else{
+                        gap=addressInput?human.AddressCharacterGap(value,typed+1):
+                            human.CharacterGap(value,typed+1,recovered,stroke,nextKey,exactField);
+                        hold=state==null?human.CharacterHold(gap):human.EntryHold(value,gap,stroke,nextKey,exactField,recovered);
+                    }
+                    if(stroke!=null&&nextKey!=null&&state!=null&&ctx.Valid&&
+                        KeyCoordination.PlanForField(human,value,typed,stroke,nextKey,gap,hold,
+                            index=>KeyLayout.Find(value[index],layout,caps),exactField,recovered,inline) is {} sequence&&
+                        (correction==null||typed+sequence.Count<=correction.At)){
+                        await Roll(sequence,()=>{
+                            Ready();
+                            if(Cursor.Position!=pointer)throw new OperatorIntervention("Pointer moved during entry.");
+                            if(!ctx.Valid||KeyLayout.Of(focus)!=layout||KeyLayout.CapsLock!=caps)
+                                throw new Reobserve("Layout or editor changed. Check partial text.");
+                        },offset=>CheckEntry(typed+offset,held:true));
+                        sinceBoundary+=sequence.Count;typed+=sequence.Count;
+                        var last=sequence[^1];
+                        await Task.Delay(ReleaseDelay(last.Gap-last.Hold,last.Gap),stop);
+                        continue;
+                    }
+                    // Spreadsheets give some plain keys a command meaning, so cells keep Unicode text.
+                    if(stroke!=null){
+                        var sent=await TypeMapped(value,typed,stroke,gap,hold,layout,caps,
+                            exactField&&ctx.Valid&&!recovered,own=>{
+                                Guard(h,own:own);
+                                if(pointer!=Cursor.Position)throw new OperatorIntervention("Pointer moved during typing.");
+                                if(KeyFocus(h)!=focus||!ctx.Alive||own.Length>0&&!ctx.Valid)
+                                    throw new Reobserve($"Typing destination changed after {typed} characters. Inspect partial input.");
+                            },offset=>CheckEntry(typed+offset,held:true,shifted:true),
+                            ()=>(KeyLayout.Of(focus),KeyLayout.CapsLock),k=>GetAsyncKeyState(k)<0);
+                        sinceBoundary+=sent.Count;typed+=sent.Count;
+                        int plainGap=sent.Count==1&&stroke is {Held.Length:0,Extended:false}?gap:0;
+                        await Task.Delay(ReleaseDelay(sent.Wait,plainGap),stop);
+                        continue;
+                    }
+                    gap-=hold;
+                    await TypeUnicode(c,hold);
+                }else SendUnit(c);
+                Characters++;sinceBoundary++;typed++;
+                // Keep individual SendInput events and all focus checks. Avoid rounding
+                // every character delay up to one whole Windows scheduler tick.
+                if(human!=null){
+                    // A surrogate pair is one character. Never pause inside it.
+                    if(gap==0&&!char.IsHighSurrogate(c))gap=human.CharacterGap(value,typed);
+                    if(gap>0)await Task.Delay(ReleaseDelay(gap),stop);
+                }else if(pace==Pace.Robot){
+                    // Pump cancellation and native input without a typing timer.
+                    if(!char.IsHighSurrogate(c)&&(separator||typed%YieldEvery(pace)==0||typed==value.Length))await Task.Yield();
+                }else if(separator||typed%YieldEvery(pace)==0||typed==value.Length)
+                    await Task.Delay(separator?90:pace==Pace.Detailed?28:pace==Pace.Quick?3:6,stop);
+            }
+            delivery=InteractionTiming.Now;
+            deliveredAt=Environment.TickCount64;
+            await CheckEntry(typed);
+        }catch(Reobserve)when(pausedEdit==null&&Characters>beforeEntry&&
+            (insertion?.Bound==true||resuming||exactField&&field.PlainEdit&&!addressOnly)){
+            // Layout/focus guards can interrupt a roll before typed advances.
+            // Record only dispatched units, after the held keys have unwound.
+            // This evidence never authorizes a retry or follows a new owner.
+            var interrupted=resuming?resumeBoundary:null;
+            var original=interrupted?.Command??value;
+            int sent=NativeInsertion.Total(original,interrupted?.Sent??0,Characters-beforeEntry);
+            pausedEdit=new(ctx,field,original,sent,pointer,insertion);
+            resumeBoundary=null;
+            throw new Reobserve(EntryRecovery(true,sent,original.Length,original[sent-1]==' '));
+        }
+        if(RequestedWord!=null){
+            if(range==null||typed!=value.Length||typed!=Characters-beforeEntry)
+                throw new Handoff("Could not verify the entire word replacement. Inspect the selected field.");
+            WordResult=new WordProof(ctx,focus,field.RuntimeId,range,value,RequestedWord);
+        }
+        burst?.Complete();
+        if(inline?.Bound==true){
+            PendingInsertion=inline.Finish(ctx,focus);
+            Metrics.Record("inline-caret-confirmed",delivery);
+        }
+        if(nativeEntry&&empty)Metrics.Record("native-entry-confirmed",delivery);
+        if(insertion?.Bound==true)Metrics.Record("native-caret-confirmed",delivery);
+        if(resuming){
+            attempt?.ConfirmSuffix();
+            resumeBoundary=null;
+            Metrics.Record("resume-exact",start);
+        }
+        if(exactField&&!resuming&&!conditional&&!rebound&&!addressOnly&&form==null&&
+           !AccessGate.Stuck(ctx.Pid)&&typed==value.Length&&typed==Characters-beforeEntry&&
+           field is {PlainEdit:true,Address:false,Sensitive:false}&&focus!=0)
+            confirmEntry?.Invoke(new(ctx,field,focus,insertion){DeliveredAt=deliveredAt});
         TypedAddress=field.Address&&Web(ctx);
         typedField=TypedAddress?field:null;
         Metrics.Typed(value.Length,start,field.Address);

@@ -9,6 +9,13 @@
     <Nullable>enable</Nullable>
     <NuGetAudit>false</NuGetAudit>
     <StartupObject>Checks</StartupObject>
+    <!-- The same long-session harness must compile against the archived controller. -->
+    <DefineConstants Condition="Exists('../src/EntryContinuation.cs')">$(DefineConstants);CONTINUITY_CANDIDATE</DefineConstants>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../src/DeskPilot.csproj" /></ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../study/ContinuityLab.html" LogicalName="ContinuityLab.html" />
+    <EmbeddedResource Include="../study/DeskLab.html" LogicalName="DeskLab.html" />
+    <EmbeddedResource Include="../study/SessionLab.html" LogicalName="SessionLab.html" />
+  </ItemGroup>
 </Project>

@@ -9,8 +9,8 @@ internal sealed partial class Workspace:Form
         DetectUrls=false,TabStop=false,AccessibleName="Conversation",Font=new Font("Segoe UI",11)};
     readonly Label status=new(){ForeColor=Style.Green,UseMnemonic=false,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};
     readonly Label meter=new(){ForeColor=Style.Muted,UseMnemonic=false,AutoEllipsis=true};
-    static readonly int[] Minutes=[3,6,15,30];
-    bool pausing,paused,redirect,externalActive;
+    static readonly int[] Minutes=[3,6,15,30,60];
+    bool pausing,paused,redirect,externalActive,stopping;
     protected override void OnActivated(EventArgs e){
         base.OnActivated(e);
         if(externalActive&&running!=null&&!running.IsCancellationRequested)PauseWork();
@@ -21,7 +21,7 @@ internal sealed partial class Workspace:Form
         pause.Enabled=false;send.Enabled=false;
         Status("Pausing…");running.Cancel();
     }
-    void StopWork(){pausing=redirect=false;running?.Cancel();}
+    void StopWork(){stopping=true;pausing=redirect=false;running?.Cancel();}
     readonly Font tag=new("Segoe UI",9,FontStyle.Bold);
     VisionSession? chat,warming;
     readonly System.Windows.Forms.Timer idleWarm=new(){Interval=90000};
@@ -147,6 +147,11 @@ internal sealed partial class Workspace:Form
         if(string.IsNullOrEmpty(request))return;
         if(Trust.Secret(request)){Entry("STOPPED","Remove sensitive values from the request before sending it to the selected model.");return;}
         if(running!=null){PauseWork(true);return;}
+        int target=TargetSeconds;
+        if(target>=Minutes[duration.SelectedIndex]*60){
+            Entry("STOPPED","Choose a Human target shorter than the time limit, or select Natural pace.");
+            return;
+        }
         if(!Desktop.RegisterHotKey(Handle,52,0x4000,27)){Entry("STOPPED","Esc is already in use. End the other run before starting.");return;}
         int minutes=Minutes[duration.SelectedIndex];
         using var cancel=new CancellationTokenSource(TimeSpan.FromMinutes(minutes));
@@ -156,7 +161,7 @@ internal sealed partial class Workspace:Form
         bool hotkey=Desktop.RegisterHotKey(Handle,54,0x4000,119);
         pause.Text=hotkey?"Pause   F8":"Pause";
         pause.Enabled=true;
-        paused=pausing=redirect=false;
+        stopping=paused=pausing=redirect=false;
         leaveVisible=0;
         StartRun();
         var clock=Stopwatch.StartNew();
@@ -172,20 +177,45 @@ internal sealed partial class Workspace:Form
         var beforeWait=chat.ModelTime;
         if(!resume)input.Clear();
         Entry(resume?"RESUMING":"YOU",request);
-        Entry("TASK",$"{Mode.Label()}   ·   effort {Mode.Effort()}   ·   {(Pace)speed.SelectedIndex}   ·   {(VideoMode)video.SelectedIndex}   ·   {minutes} min");
+        Entry("TASK",$"{Mode.Label()}   ·   effort {Mode.Effort()}   ·   {modePicker.SelectedItem}   ·   {(VideoMode)video.SelectedIndex}   ·   limit {minutes} min"+(target>0?$"   ·   target {target} s":""));
         send.AccessibleName="Redirect";hints.SetToolTip(send,"Redirect");
         input.Hint="Type a new direction…";
-        video.Enabled=duration.Enabled=chrome.Enabled=inference.Enabled=provider.Enabled=speed.Enabled=cues.Enabled=autoMode.Enabled=autoContext.Enabled=false;
+        video.Enabled=duration.Enabled=chrome.Enabled=inference.Enabled=provider.Enabled=modePicker.Enabled=targetPicker.Enabled=draftCorrections.Enabled=cues.Enabled=autoMode.Enabled=autoContext.Enabled=false;
         close.Enabled=true;close.Text="Stop   Esc";
+        var takeover=autoMode.Checked?new TakeoverWatch(cancel):null;
+        bool yielded=false,began=false,reported=false;
         try{
-            externalActive=true;
-            void Progress(string msg){Entry("ACTIVITY",msg);Status(msg);}
-            var reply=await chat.Run(request,focus,resume,autoMode.Checked,autoContext.Checked,cues.Checked,
-                (Pace)speed.SelectedIndex,(VideoMode)video.SelectedIndex,Handle,Progress,ShowNote,cancel.Token);
+            string reply;
+            await using(takeover){
+                if(takeover!=null){
+                    // The release of the key that submitted this request belongs to
+                    // the operator. Arm before any application or pointer control.
+                    while(Desktop.SubmitHeld())await Task.Delay(10,cancel.Token);
+                    await takeover.Start();
+                    cancel.Token.ThrowIfCancellationRequested();
+                }
+                began=externalActive=true;
+                void Progress(string msg){Entry("ACTIVITY",msg);Status(msg);}
+                reply=await chat.Run(request,focus,resume,autoMode.Checked,autoContext.Checked,cues.Checked,
+                    SelectedPace,(VideoMode)video.SelectedIndex,Handle,Progress,ShowNote,cancel.Token,draftCorrections.Checked,target);
+            }
             leaveVisible=chat.ShowTarget;
             cancel.Token.ThrowIfCancellationRequested();
             Entry(Mode.IsTerra()?"TERRA":"HAIKU",reply);
+            reported=true;
 
+        }catch(Desktop.ReleaseFailure error){
+            yielded=reset=true;
+            Entry("STOPPED",error.Message);
+        }catch(Exception ex)when(!stopping&&takeover?.Escape!=true&&
+            (takeover?.Taken==true||ex is OperatorIntervention)){
+            yielded=true;redirect=false;leaveVisible=0;
+            chat.Interrupt();
+            paused=began&&chat.PausedRequest!=null;
+            Entry(paused?"PAUSED":"STOPPED","Control returned to you. Check partial work before continuing.");
+        }catch(Exception)when(takeover?.Failure!=null){
+            reset=true;
+            Entry("STOPPED","Device monitoring unavailable. Check partial work before restarting.");
         }catch(Exception)when(pausing&&cancel.IsCancellationRequested&&chat.PausedRequest!=null){
             chat.Interrupt();paused=true;leaveVisible=0;
             Entry("PAUSED","Completed steps are retained. Check any partial input. Resume or send a replacement request.");
@@ -198,6 +228,11 @@ internal sealed partial class Workspace:Form
             var delta=chat.Total-before;
             meter.Text=$"{clock.Elapsed.TotalSeconds:F1} s   ·   {delta.Total:N0} this turn   ·   Session   {chat.Usage}";
             Entry("USAGE",$"{clock.Elapsed.TotalSeconds:F2} s   ·   {delta.Summary()}   ·   {delta.Calls} {(delta.Calls==1?"call":"calls")}   ·   {(chat.ModelTime-beforeWait).TotalSeconds:F2} s model time"+(paused?"   ·   in-flight usage may be missing":""));
+            if(!began&&!resume&&input.TextLength==0)input.Text=request;
+            if(began&&chat.CutNotice is {} warning){
+                paused=redirect=false;
+                if(!reported)Entry("TRANSFER",warning);
+            }
             if(reset){chat.Dispose();chat=null;}
             pause.Text=paused?"Resume":"Pause   F8";pause.Enabled=paused;
             send.AccessibleName="Send";hints.SetToolTip(send,"Send");input.Hint=Hint;
@@ -205,12 +240,17 @@ internal sealed partial class Workspace:Form
             close.Text="End session";close.Enabled=true;
             provider.Enabled=chat==null;
             inference.Enabled=provider.Enabled&&provider.SelectedIndex==0;
-            video.Enabled=duration.Enabled=chrome.Enabled=input.Enabled=send.Enabled=speed.Enabled=cues.Enabled=autoMode.Enabled=autoContext.Enabled=true;
-            bool keepTarget=!reset&&leaveVisible!=0&&Desktop.InFront(leaveVisible);
+            video.Enabled=duration.Enabled=chrome.Enabled=input.Enabled=send.Enabled=modePicker.Enabled=cues.Enabled=autoMode.Enabled=autoContext.Enabled=true;
+            targetPicker.Enabled=draftCorrections.Enabled=SelectedPace==Pace.Humanized;
+            // Never activate the desk or replay a queued redirect over a
+            // person who has taken control of another application.
+            yielded|=takeover?.Taken==true;
+            if(yielded)redirect=false;
+            bool keepTarget=yielded||(!reset&&leaveVisible!=0&&Desktop.InFront(leaveVisible));
             EndRun(keepTarget);
             if(quit)BeginInvoke(Close);
             else if(!keepTarget){Front();input.Focus();}
-            else ActiveControl=input;
+            else if(!yielded)ActiveControl=input;
             if(paused&&redirect&&!quit)BeginInvoke(async()=>{if(paused&&redirect)await Submit();});
         }
     }

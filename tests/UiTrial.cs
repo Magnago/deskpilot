@@ -10,7 +10,7 @@ internal static class UiTrial
         if(!ok)throw new Exception(test);
         Console.WriteLine("PASS  "+test);
     }
-    public static int HiddenSettings(){
+    public static int HiddenSettings(string? preview=null){
         using var view=new Workspace();
         var button=view.Controls.OfType<FlightButton>().Single(b=>b.Text=="Settings");
         typeof(Control).GetMethod("OnClick",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!
@@ -38,9 +38,31 @@ internal static class UiTrial
         Check(switches.Single(s=>s.Text=="Visual guides").Checked,"guidance is available on request");
         Check(!view.Visible,"settings fixture uses no foreground window");
         Check(research.Checked&&focus.Checked,"both automation and context default on");
-        var speeds=view.Controls.OfType<ChoiceStrip>().Single(c=>c.AccessibleName=="Speed");
-        var speedChoices=speeds.Controls.OfType<FlightButton>().ToArray();
-        Check(speedChoices.Length==4&&speedChoices[3].Selected&&speedChoices[3].Text=="Humanized","Humanized speed is the default");
+        var picker=view.Controls.OfType<ComboBox>().Single(c=>c.AccessibleName=="Mode");
+        Check(picker.DropDownStyle==ComboBoxStyle.DropDownList&&picker.Items.Cast<string>().SequenceEqual(["Human","Robot"])&&
+            view.SelectedPace==Pace.Humanized,"Human is the default in a two-mode dropdown");
+        Check(picker.Top>=tier.Bottom&&picker.Bottom<=view.Controls.OfType<ChoiceStrip>().Single(c=>c.AccessibleName=="Live vision").Top,
+            "mode picker fits between inference and vision");
+        void Render(string mode){
+            if(preview==null)return;
+            view.Opacity=0;
+            view.ShowInTaskbar=false;
+            view.Show();
+            try{
+                picker.DroppedDown=true;
+                Check(picker.DroppedDown&&picker.Items.Count==2,"native popup opens for "+mode);
+                picker.DroppedDown=false;
+                using var pixels=new Bitmap(view.Width,view.Height);
+                view.DrawToBitmap(pixels,view.ClientRectangle);
+                pixels.Save(preview+"-"+mode+".png",ImageFormat.Png);
+            }finally{view.Hide();}
+        }
+        Render("human");
+        picker.SelectedIndex=1;
+        Render("robot");
+        Check(view.SelectedPace==Pace.Robot&&choices[0].Selected&&research.Checked&&focus.Checked,"Robot keeps model and automation settings");
+        picker.SelectedIndex=0;
+        Check(view.SelectedPace==Pace.Humanized,"Human restores coordinated pacing");
         Check(view.ClientRectangle.Contains(research.Bounds)&&research.Bottom<focus.Top,"research row fits above context");
         research.Checked=false;
         Check(!research.Checked&&focus.Checked,"settings are independent");

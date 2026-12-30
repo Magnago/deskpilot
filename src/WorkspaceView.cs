@@ -9,13 +9,21 @@ internal sealed partial class Workspace
     const int Slim=236,Full=440,Card=520,Most=8;
     readonly ChoiceStrip provider=new("Model",0,"Terra · Med","Haiku · Med","Terra · Low","Haiku API"),
         inference=new("Inference",1,"Standard","Fast (more usage)"),
-        speed=new("Speed",3,"Quick","Balanced","Detailed","Humanized"),
         video=new("Live vision",0,"Hybrid","Sheet","Frames","Snapshots"),
-        duration=new("Task time limit",2,"3 min","6 min","15 min","30 min");
+        duration=new("Task time limit",2,"3 min","6 min","15 min","30 min","60 min");
+    readonly FlightPicker modePicker=new(){AccessibleName="Mode",
+        Items={"Human","Robot"},SelectedIndex=0};
+    readonly FlightPicker targetPicker=new(){AccessibleName="Human task target",
+        Items={"Natural pace","Target 15 sec","Target 30 sec","Target 1 min","Target 5 min","Target 15 min","Target 30 min"},SelectedIndex=0};
+    static readonly int[] Targets=[0,15,30,60,300,900,1800];
+    internal int TargetSeconds=>SelectedPace==Pace.Humanized?Targets[targetPicker.SelectedIndex]:0;
+    internal Pace SelectedPace=>modePicker.SelectedItem switch{
+        "Human"=>Pace.Humanized,"Robot"=>Pace.Robot,_=>throw new InvalidOperationException("Choose a mode.")};
     readonly FlightButton send=new("Send","send"),chatButton=new("Conversation","chat"),settings=new("Settings","tune"),
         pause=new("Pause   F8",soft:true),close=new("End session",soft:true),chrome=new("Select window",soft:true),
-        talk=new("Chat"),details=new("Activity"),min=new("Minimize","min"),exit=new("Quit DeskPilot","quit"),
+        talk=new("Chat"),details=new("Activity"),screenshots=new("Screenshots",soft:true),min=new("Minimize","min"),exit=new("Quit DeskPilot","quit"),
         fold=new("Collapse","up");
+    readonly FlightSwitch draftCorrections=new("Simulate typos"){Checked=false};
     readonly FlightSwitch autoMode=new("Auto mode");
     readonly Label autoInfo=new(){Text="Act on screen. No routine prompts.",ForeColor=Flight.Soft,BackColor=Flight.Base,TextAlign=ContentAlignment.MiddleLeft,Font=Flight.Face(9)};
     readonly FlightSwitch autoContext=new("Auto context");
@@ -23,7 +31,7 @@ internal sealed partial class Workspace
     readonly FlightSwitch pin=new("Always on top"),cues=new("Visual guides");
     readonly ConversationView feed=new();
     readonly ToolTip hints=new(){InitialDelay=450,ReshowDelay=150,AutoPopDelay=7000};
-    readonly Label[] settingsLabels=new[]{"Model","Inference","Speed","Live vision","Time limit"}.Select(t=>new Label{
+    readonly Label[] settingsLabels=new[]{"Model","Inference","Mode","Live vision","Time limit"}.Select(t=>new Label{
         Text=t,TextAlign=ContentAlignment.MiddleLeft,BackColor=Flight.Base,ForeColor=Flight.Soft,Font=Flight.Face(10,true)}).ToArray();
     readonly Label prefsLabel=new(){Text="Settings",Font=Flight.Face(12,true),ForeColor=Flight.Ink,BackColor=Flight.Base,TextAlign=ContentAlignment.MiddleLeft};
     readonly Label keysLabel=new(){Text="Enter to send    ·    Shift + Enter for a new line    ·    Esc to stop",Font=Flight.Face(9),ForeColor=Flight.Dim,
@@ -53,7 +61,7 @@ internal sealed partial class Workspace
             Math.Clamp(y,work.Top,Math.Max(work.Top,work.Bottom-size.Height)),size.Width,size.Height);
     }
     void InitializeView(){
-        Text=$"DeskPilot {Program.Version}   /   Assistant";Icon=appIcon;
+        Text=$"DeskPilot {Program.Version}   /   Robot assistant";Icon=appIcon;
         StartPosition=FormStartPosition.Manual;FormBorderStyle=FormBorderStyle.None;MaximizeBox=false;
         AutoScaleMode=AutoScaleMode.None;DoubleBuffered=true;KeyPreview=true;
         BackColor=Flight.Shell;ForeColor=Flight.Ink;Font=Flight.Face(10);
@@ -73,7 +81,7 @@ internal sealed partial class Workspace
         meter.TextChanged+=(_,_)=>hints.SetToolTip(meter,meter.Text);
         status.TextChanged+=(_,_)=>hints.SetToolTip(status,status.Text);
         send.TabIndex=1;chatButton.TabIndex=2;settings.TabIndex=3;
-        Controls.AddRange([input,send,chatButton,settings,workingText,status,pause,close,log,feed,talk,details,fold,meter,provider,inference,speed,video,duration,cues,chrome,pin,autoMode,autoInfo,autoContext,contextInfo,min,exit,prefsLabel,keysLabel,..settingsLabels]);
+        Controls.AddRange([input,send,chatButton,settings,workingText,status,pause,close,log,feed,talk,details,fold,meter,screenshots,provider,inference,modePicker,targetPicker,draftCorrections,video,duration,cues,chrome,pin,autoMode,autoInfo,autoContext,contextInfo,min,exit,prefsLabel,keysLabel,..settingsLabels]);
         foreach(var b in new[]{chatButton,settings,send,fold,min,exit})hints.SetToolTip(b,b.Text);
 
         hints.SetToolTip(video,"Hybrid, Sheet and Frames use Windows live capture with a system border. Snapshots captures one view at a time. All modes use Windows mouse and keyboard input.");
@@ -83,7 +91,13 @@ internal sealed partial class Workspace
             "Act on screen. No routine prompts.":"Look and explain only. No input.";
         hints.SetToolTip(inference,"Terra Medium only. Fast may use more of your Codex allowance. End session to change.");
         hints.SetToolTip(provider,"Terra Medium and Low use ChatGPT via Codex. Haiku Medium uses Claude Code. Haiku API uses ANTHROPIC_API_KEY. End session to change.");
-        hints.SetToolTip(speed,"Humanized uses curved pointer motion, variable typing, button holds, incremental scrolling and reading time. Other speeds preserve their original timing.");
+        hints.SetToolTip(modePicker,"Human paces the robot's actions. Robot skips simulated delays. Both check targets and stop on takeover.");
+        hints.SetToolTip(draftCorrections,"Optional occasional typing slips in verified Notepad and Word drafts. Exact text is checked after correction. An interruption can leave a partial edit.");
+        hints.SetToolTip(targetPicker,"Optional Human target for one task. Counts new prose locally during reading. No waiting at the end. The time limit still stops the run.");
+        modePicker.SelectedIndexChanged+=(_,_)=>{
+            draftCorrections.Enabled=modePicker.Enabled&&SelectedPace==Pace.Humanized;
+            targetPicker.Enabled=modePicker.Enabled&&SelectedPace==Pace.Humanized;
+        };
         hints.SetToolTip(autoContext,"Use the window in front before you click the bar. Images may be sent to the selected model when needed.");
         autoContext.CheckedChanged+=(_,_)=>{TrackFocus(autoContext.Checked);contextInfo.Text=autoContext.Checked?
             "The model can see the active window for your request.":"Select a window manually for new tasks.";};
@@ -94,6 +108,13 @@ internal sealed partial class Workspace
         fold.Click+=(_,_)=>ShowDrawer(Drawer.None);
         talk.Click+=(_,_)=>ShowDrawer(Drawer.Chat);
         details.Click+=(_,_)=>ShowDrawer(Drawer.Activity);
+        screenshots.Click+=(_,_)=>{
+            if(running!=null||chat?.Screenshots is not {Count:>0} images)return;
+            using var viewer=new CaptureViewer(images);
+            viewer.ShowDialog(this);
+            ArrangeView();
+        };
+        hints.SetToolTip(screenshots,"View, save or discard screenshots before ending this session");
         min.Click+=(_,_)=>{ShowDrawer(Drawer.None);WindowState=FormWindowState.Minimized;};
         exit.Click+=(_,_)=>Close();
         pin.CheckedChanged+=(_,_)=>TopMost=pin.Checked&&running==null;
@@ -125,7 +146,7 @@ internal sealed partial class Workspace
             selecting?"Press Ctrl + Shift + J":null;
         workingText.Text=waiting==null?WorkingBadge.Caption(elapsed):"Waiting";
         if(Desktop.InFront(Handle)||badgeFailed){working.Dismiss();return;}
-        try{working.UpdateView(Screen.FromControl(this).WorkingArea,DeviceDpi,elapsed,waiting);}
+        try{working.UpdateView(Screen.FromControl(this).WorkingArea,DeviceDpi,elapsed,waiting,chat?.Activity??"Starting");}
         catch(Exception e)when(e is InvalidOperationException or System.Runtime.InteropServices.ExternalException){
             // An unavailable overlay should not end a task or steal focus.
             working.Dismiss();badgeFailed=true;
@@ -196,20 +217,30 @@ internal sealed partial class Workspace
             At(close,width-(Busy?D(113):D(168)),Busy?barHeight+D(5):top+D(12),Busy?D(100):D(116),D(32),Busy||chatOpen);
             At(talk,D(15),top+D(12),D(65),D(32),chatOpen);
             At(details,D(83),top+D(12),D(87),D(32),chatOpen);
+            int available=width-D(348);
+            int count=chat?.Screenshots.Count??0;
+            screenshots.Text=available>=D(130)?$"Screenshots  {count}":$"Shots {count}";
+            screenshots.AccessibleName=$"View screenshots ({count})";
+            At(screenshots,D(175),top+D(12),Math.Min(available,D(146)),D(32),chatOpen&&running==null&&count>0);
             talk.Selected=drawer==Drawer.Chat;details.Selected=drawer==Drawer.Activity;
             At(fold,width-D(47),top+D(12),D(32),D(32),chatOpen);
             At(feed,D(11),top+D(55),width-D(22),body-D(102),drawer==Drawer.Chat);
             At(log,D(22),top+D(60),width-D(44),body-D(109),drawer==Drawer.Activity);
             At(meter,D(23),tall-D(42),width-D(46),D(36),chatOpen);
-            At(prefsLabel,D(24),top+D(10),D(200),D(36),prefs);
+            At(prefsLabel,D(24),top+D(10),D(98),D(36),prefs);
+            At(draftCorrections,D(128),top+D(10),width-D(224),D(36),prefs);
             At(min,width-D(88),top+D(12),D(32),D(32),prefs);
             At(exit,width-D(50),top+D(12),D(32),D(32),prefs);
             int row=Math.Min(D(44),(body-D(250))/5);
-            Control[] groups=[provider,inference,speed,video,duration];
+            Control[] groups=[provider,inference,modePicker,video,duration];
             for(int i=0;i<groups.Length;i++){
                 int y=top+D(54)+row*i;
                 At(settingsLabels[i],D(24),y,D(104),row-D(7),prefs);
-                At(groups[i],D(128),y,width-D(146),row-D(7),prefs);
+                if(groups[i]==modePicker){
+                    int pickerHeight=modePicker.PreferredHeight;
+                    At(modePicker,D(128),y+Math.Max(0,(row-D(7)-pickerHeight)/2),D(116),pickerHeight,prefs);
+                    At(targetPicker,D(256),y+Math.Max(0,(row-D(7)-pickerHeight)/2),width-D(274),pickerHeight,prefs);
+                }else At(groups[i],D(128),y,width-D(146),row-D(7),prefs);
             }
             int opts=tall-D(104);
             At(autoMode,D(25),opts-D(90),D(145),D(36),prefs);

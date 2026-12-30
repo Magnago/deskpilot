@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DeskPilot · Whole-session comparison</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f6f6ef;color:#183638;margin:0;font:16px/1.45 "Segoe UI",sans-serif}
+main{margin:auto;max-width:1260px;padding:34px clamp(15px,4vw,64px)}
+header{border-top:4px solid #163535;display:flex;justify-content:space-between;padding-top:14px}
+header,b,label,small,th{font-weight:600}
+h1{font:normal clamp(34px,4vw,55px)/1.1 Georgia,serif;letter-spacing:-.025em;margin:34px 0 13px}
+h2{font:normal 27px/1.3 Georgia,serif;margin:0 0 7px}
+p{max-width:85ch;margin:0 0 17px;color:#41585a}
+section{border-top:1px solid #c3cfca;padding:23px 0}
+small{color:#46625f;font-size:13px}
+button,select{font:inherit;border:1px solid #abc0b7;border-radius:5px;color:inherit;background:white;padding:5px 13px}
+button{cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+button:hover:not(:disabled){background:#d8e9dc}
+button:focus-visible,select:focus-visible{outline:3px solid #956400}
+.row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;padding:14px 0 24px}
+article{background:white;border-top:5px solid var(--ink);padding:14px 16px 18px;box-shadow:0 1px 3px #14313118}
+strong{display:block;font:normal 35px Georgia,serif;margin:14px 0 6px;color:var(--ink)}
+.chart{margin:15px 0}
+.track{display:flex;gap:1px;margin:5px 0 13px;height:36px}
+.track button{min-width:0;padding:0;border-radius:1px;background:var(--ink);border:0;opacity:.8}
+.track button.interrupted{border-top:7px solid #ffb34d}
+.track button.error{background:#ad3226}
+.track button.chosen,.track button:hover{outline:2px solid black;outline-offset:1px;opacity:1;z-index:1}
+.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;font-size:15px}
+th,td{padding:9px 11px;border-bottom:1px solid #d8dfdb}
+th{color:#435957;font-size:13px}
+td:first-child,th:first-child{text-align:left;padding-left:0}
+td.route{text-align:left;white-space:normal;min-width:170px}
+.chart .legend{font-size:14px}
+#picker{font-weight:600}
+#detail{background:#fff;padding:17px;margin-top:12px}
+#detail p{max-width:none;margin:8px 0 0;font-size:14px}
+#detail summary{margin-top:14px;cursor:pointer;font-weight:600}
+#detail dl{margin:8px 0 0;font-size:14px}
+#detail dd{margin:0 0 8px}
+@media(max-width:760px){.grid{grid-template-columns:1fr;gap:10px}.track{gap:0}strong{font-size:28px;margin:6px 0}header{font-size:14px}}
+@media print{main{padding:0}button,select{print-color-adjust:exact}.row label,.buttons{display:none}section{break-inside:avoid}.grid{gap:5px}}
+</style>
+<main>
+<header><span>DESKPILOT &nbsp; / &nbsp; Robotics lab</span><span>Windows · Chrome · Terra Medium</span></header>
+<h1>How the robot works through a session</h1>
+<p>Three runs on the same computer and local samples. Each starts with the same tasks and continues for at least 30 minutes. Counts below include every filed case, including mistakes.</p>
+<div class="grid" id="cards"></div>
+<section>
+<h2>From first action to final check</h2>
+<p>Each bar segment represents one case. Its width shows the share of that run’s case time. Amber marks interrupted entry. Red marks an incorrect result. Select a segment to inspect the same case in every run.</p>
+<div class="chart" id="tracks"></div>
+<div class="row"><label>Case &nbsp;<select id="picker"></select></label><div class="buttons"><button id="prev">← Previous</button> <button id="next">Next →</button></div></div>
+<div id="detail"></div>
+</section>
+<section>
+<div class="row"><h2>Matched tasks</h2><label>Show &nbsp;<select id="kind"><option value="">All tasks</option></select></label></div>
+<p id="note"></p>
+<div class="scroll"><table id="metrics"></table></div>
+</section>
+<section>
+<h2>How to read these results</h2>
+<p>Case time includes planning, interaction and verification. Model time can overlap other activity. Key intervals and button holds come from events in the exercise area. Resume time starts when the interrupted editor unlocks and ends at the next printable key. A dash means no measurement.</p>
+<p>The route groups repeated input events by type. The exercise checks exact final text. During amendments it also checks the surrounding characters after every input. Replacing a space selected with a word can trigger this stricter check even if the final text is exact.</p>
+<p>These are engineering observations of an identified robot on local tasks. They cannot establish a human resemblance score or predict physical actuator performance.</p>
+<small id="stamp"></small>
+</section>
+</main>
+<script type="application/json" id="data">@@PAYLOAD@@</script>
+<script>
+'use strict';
+const runs=JSON.parse(document.getElementById('data').textContent);
+const $=id=>document.getElementById(id);
+const ink=['#325d89','#86602c','#006c59'];
+const rows=runs.map(r=>r.rows);
+const limit=Math.min(...rows.map(a=>a.length)),total=Math.max(...rows.map(a=>a.length));
+const fmt=(v,d=0)=>v==null?'—':v.toFixed(d);
+function median(a,key){
+ const v=a.map(x=>x[key]).filter(x=>Number.isFinite(x)).sort((a,b)=>a-b);
+ return v.length?(v[Math.floor(v.length/2)]+v[Math.floor((v.length-1)/2)])/2:null
+}
+function add(p,tag,label='',cls=''){
+ const el=document.createElement(tag);el.textContent=label;el.className=cls;p.append(el);return el;
+}
+function table(el,head,body){
+ el.replaceChildren();
+ const top=add(el,'thead'),tr=add(top,'tr');
+ head.forEach(h=>add(tr,'th',h,h==='Route'?'route':''));
+ const b=add(el,'tbody');
+ for(const row of body){const r=add(b,'tr');row.forEach((v,i)=>add(r,'td',v,head[i]==='Route'?'route':''))}
+}
+const bars=[];
+runs.forEach((run,i)=>{
+ const card=add($('cards'),'article');card.style.setProperty('--ink',ink[i]);
+ add(card,'b',run.label);
+ add(card,'strong',run.rows.filter(r=>r.ok).length+' / '+run.rows.length+' correct');
+ add(card,'div',fmt(run.seconds/60,1)+' min · '+fmt(run.rows.length*60/run.seconds,2)+' cases/min');
+ add(card,'div',run.rows.filter(r=>r.retry).length+' additional study requests');
+ add(card,'small',run.calls+' model calls · '+run.version);
+ add($('tracks'),'b',run.label);
+ const t=add($('tracks'),'div','','track');t.style.setProperty('--ink',ink[i]);
+ bars.push(run.rows.map((r,n)=>{
+   const b=add(t,'button','',''+(r.ok?'':'error ')+(r.interrupt?'interrupted':''));
+   b.style.flex=String(r.s);b.title=run.label+' · '+(n+1)+' '+r.kind+' / '+fmt(r.s,1)+' s';
+   b.setAttribute('aria-label',b.title);b.onclick=()=>select(n);return b
+ }));
+});
+for(let n=0;n<total;n++){
+ const r=rows.find(a=>a[n])[n];
+ $('picker').add(new Option((n+1)+' · '+r.kind,n));
+}
+for(const kind of new Set(rows[0].map(r=>r.kind)))$('kind').add(new Option(kind,kind));
+function select(n){
+ const active=rows.map(a=>a[n]);
+ $('picker').value=n;$('prev').disabled=n===0;$('next').disabled=n===total-1;
+ bars.forEach(track=>track.forEach((b,index)=>b.classList.toggle('chosen',index===n)));
+ $('detail').replaceChildren();
+ const box=add($('detail'),'div','','scroll');
+ table(add(box,'table'),['Run','Correct','Case s','Model s','Clicks','Wheel','Resume ms','Route'],
+ active.map((r,i)=>r?[runs[i].label,r.ok?'Yes':'No',fmt(r.s,2),fmt(r.ai,2),r.clicks,r.wheel,fmt(r.resume),r.route.split(' ').join(' → ')]:[runs[i].label,'Outside run','—','—','—','—','—','—']));
+ const notes=add($('detail'),'details');add(notes,'summary','Inspect timing and preservation');
+ const dl=add(notes,'dl');
+ active.forEach((r,i)=>{
+    if(!r)return;add(dl,'dt',runs[i].label);
+    let line='First input '+fmt(r.first)+' ms · Button hold '+fmt(r.button)+' ms · Key interval '+fmt(r.key)+' ms · Travel '+fmt(r.travel)+' px · Backspace or delete '+r.corrections;
+    if(r.retry)line+=' / Extra study request after a refused edit';
+    if(r.interrupt)line+=' · '+r.retained+' characters retained · Pause '+fmt(r.pause)+' ms';
+    if(r.kind==='Amendment')line+=' · Surrounding text '+(r.preserved?'preserved throughout':'changed during editing');
+    add(dl,'dd',line);
+ });
+}
+$('prev').onclick=()=>select(Number($('picker').value)-1);
+$('next').onclick=()=>select(Number($('picker').value)+1);
+$('picker').onchange=()=>select(Number($('picker').value));
+function summary(){
+ const kind=$('kind').value;
+ const selected=rows.map(a=>a.slice(0,limit).filter(r=>!kind||r.kind===kind));
+ $('note').textContent=selected[0].length+' cases in each run, drawn from the first '+limit+' shared cases. Time and distance columns show medians.';
+ table($('metrics'),['Run','Correct','Case s','Model s','First input ms','Key interval ms','Button hold ms','Travel px','Resume ms'],
+ selected.map((a,i)=>[runs[i].label,a.filter(r=>r.ok).length+'/'+a.length,...['s','ai','first','key','button','travel','resume'].map((k,j)=>fmt(median(a,k),j<2?2:0))]));
+}
+$('kind').onchange=summary;
+$('stamp').textContent='Continuity-1 · '+runs[0].screen+' · Local data only';
+select(Math.max(0,rows[0].findIndex(r=>r.interrupt)));summary();
+</script>
+</html>
