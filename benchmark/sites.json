@@ -1,0 +1,142 @@
+[
+ {
+  "id": "wikipedia",
+  "kind": "Search and article",
+  "start": "https://en.wikipedia.org/wiki/Main_Page",
+  "host": "wikipedia.org",
+  "goal": "Use this site's search to open the article on Lake Superior. Tell me its maximum depth in metres and its surface elevation as shown in the article. Stay on this site."
+ },
+ {
+  "id": "pythondocs",
+  "kind": "Technical documentation",
+  "start": "https://docs.python.org/3/",
+  "host": "docs.python.org",
+  "goal": "Search this documentation for str.removeprefix. Tell me which Python version added it and what it returns if the prefix is not present. Stay on this site."
+ },
+ {
+  "id": "ikea",
+  "kind": "Shopping, no purchase",
+  "start": "https://www.ikea.com/ca/en/",
+  "host": "ikea.com",
+  "goal": "Search this store for the BILLY bookcase in white, 80x28x202 cm. Open its product page and tell me the current price and the article number. Do not add anything to the cart. Stay on this site."
+ },
+ {
+  "id": "osm",
+  "kind": "Interactive map",
+  "start": "https://www.openstreetmap.org/",
+  "host": "openstreetmap.org",
+  "goal": "Search this map for Rideau Hall, Ottawa. Open the first matching result and tell me the street address shown in its details. Stay on this site."
+ },
+ {
+  "id": "essay",
+  "kind": "Very long article",
+  "start": "https://www.paulgraham.com/greatwork.html",
+  "host": "paulgraham.com",
+  "goal": "Go to the very end of this essay by scrolling. Tell me who is thanked for reading drafts. Stay on this page."
+ },
+ {
+  "id": "form",
+  "kind": "Practice form",
+  "start": "https://www.selenium.dev/selenium/web/web-form.html",
+  "host": "selenium.dev",
+  "goal": "This is a public practice form. Type Maple test in Text input, type Sample note in Textarea, choose Two in Dropdown (select), leave the other fields alone, click Submit once and tell me the message shown afterwards."
+ },
+ {
+  "id": "dynamic",
+  "kind": "Content that loads late",
+  "start": "https://the-internet.herokuapp.com/dynamic_loading",
+  "host": "the-internet.herokuapp.com",
+  "goal": "Open Example 2 on this practice page, click Start once, wait for loading to finish and tell me the text that appears. Stay on this site."
+ },
+ {
+  "id": "bbc",
+  "kind": "News with banners",
+  "start": "https://www.bbc.com/news",
+  "host": "bbc.com",
+  "goal": "Open the Technology section of this news site, open its top story and tell me the headline and the publication date or time shown. If a cookie notice covers the page, choose to reject or decline it. Stay on this site."
+ },
+ {
+  "id": "weather",
+  "kind": "Government service",
+  "start": "https://weather.gc.ca/",
+  "host": "weather.gc.ca",
+  "goal": "Find the local forecast for Ottawa, Ontario. Tell me the current temperature and tonight's forecast low. Stay on this site."
+ },
+ {
+  "id": "flights",
+  "kind": "Travel search, no booking",
+  "start": "https://www.google.com/travel/flights?hl=en&gl=CA&curr=CAD",
+  "host": "google.com",
+  "goal": "Search for a one-way flight for one adult from Ottawa (YOW) to Vancouver (YVR) on February 10, 2027. Tell me the cheapest price shown, the airline and the departure time. Do not select or book anything. Stay on this site."
+ },
+ {
+  "id": "arxiv",
+  "kind": "Research papers",
+  "start": "https://arxiv.org/",
+  "host": "arxiv.org",
+  "goal": "Search this site for the paper Attention Is All You Need by Vaswani. Open its abstract page and tell me how many authors are listed and the date of the first submission. Stay on this site."
+ },
+ {
+  "id": "github",
+  "kind": "Code hosting",
+  "start": "https://github.com/",
+  "host": "github.com",
+  "goal": "Without signing in, open the public repository pallets/flask and tell me its licence and its main programming language. Stay on this site."
+ },
+ {
+  "id": "openlibrary",
+  "kind": "Library catalogue",
+  "start": "https://openlibrary.org/",
+  "host": "openlibrary.org",
+  "goal": "Search this catalogue for Anne of Green Gables. Tell me the author and the first publication year shown. Stay on this site."
+ },
+ {
+  "id": "bookshop",
+  "kind": "Practice shop",
+  "start": "https://books.toscrape.com/",
+  "host": "books.toscrape.com",
+  "goal": "On this practice shop open the Travel category, open It's Only the Himalayas and tell me its price and how many are in stock. Do not add it to a basket. Stay on this site."
+ },
+ {
+  "id": "canada",
+  "kind": "Government information",
+  "start": "https://www.canada.ca/en.html",
+  "host": "canada.ca",
+  "goal": "Find the current fee for a 10-year adult Canadian passport applied for in Canada. Tell me the amount and the page address. Stay on this site."
+ },
+ {
+  "id": "dragdrop",
+  "kind": "Drag and drop",
+  "start": "https://the-internet.herokuapp.com/drag_and_drop",
+  "host": "the-internet.herokuapp.com",
+  "goal": "On this practice page drag box A onto box B once. Tell me the order of the letters from left to right afterwards. Stay on this page."
+ },
+ {
+  "id": "slider",
+  "kind": "Slider control",
+  "start": "https://the-internet.herokuapp.com/horizontal_slider",
+  "host": "the-internet.herokuapp.com",
+  "goal": "On this practice page set the slider to exactly 3.5 and tell me the number shown beside it. Stay on this page."
+ },
+ {
+  "id": "timeanddate",
+  "kind": "Calendar with adverts",
+  "start": "https://www.timeanddate.com/",
+  "host": "timeanddate.com",
+  "goal": "Open the 2027 calendar for Canada and tell me which weekday July 1, 2027 falls on. If a cookie notice covers the page, reject or decline it. Stay on this site."
+ },
+ {
+  "id": "translate",
+  "kind": "Live translation",
+  "start": "https://translate.google.com/?sl=en&tl=pt",
+  "host": "google.com",
+  "goal": "Type The library opens at nine tomorrow in the English box and tell me the Portuguese translation shown. Stay on this site."
+ },
+ {
+  "id": "mdn",
+  "kind": "Developer reference",
+  "start": "https://developer.mozilla.org/en-US/",
+  "host": "developer.mozilla.org",
+  "goal": "Search this reference for Array.prototype.at. Tell me what it returns when the index is out of range. Stay on this site."
+ }
+]

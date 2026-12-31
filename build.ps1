@@ -49,13 +49,13 @@ function Invoke-BuildCheck([string]$Name,[string]$Program,[string[]]$Options) {
     Write-Output "$Name passed"
 }
 
-$files = @('README.md','GOAL.md','START-HERE.txt','Build-Humanized.ps1','src/DeskPilot.csproj','src/DeskPilot.ico',
+$files = @('README.md','CHANGELOG.md','CONTRIBUTING.md','SECURITY.md','LICENSE','docs/START-HERE.txt','docs/VALIDATION.md','docs/ROADMAP.md','build.ps1','src/DeskPilot.csproj','src/DeskPilot.ico',
            'tests/DeskPilot.Tests.csproj','native/Capture.cpp','native/build.ps1',
            'study/letter_pairs/counts.json','study/letter_pairs/aggregate.py','study/letter_pairs/generate.py')
 foreach ($dir in 'src','tests') {
     $files += @(Get-ChildItem -File -LiteralPath "$root\$dir" -Filter '*.cs' | ForEach-Object { "$dir/$($_.Name)" })
 }
-foreach ($name in 'DeskLab.html','ContinuityLab.html','ContinuityReport.html','SessionLab.html','CIRCUIT.md','WORKFLOWS.md','CONTINUITY.md','DEMO.md','Prepare-Control.ps1','Quick-Check.ps1','DEVICE.md','PROTOCOL.md','OBSERVER.md','WHOLE-SESSION.md',
+foreach ($name in 'DeskLab.html','TabReviewLab.html','TAB-REVIEW.md','tab_benchmark.py','ContinuityLab.html','ContinuityReport.html','SessionLab.html','CIRCUIT.md','WORKFLOWS.md','CONTINUITY.md','DEMO.md','Prepare-Control.ps1','Quick-Check.ps1','DEVICE.md','PROTOCOL.md','OBSERVER.md','WHOLE-SESSION.md',
                   'frame_typing.cjs','inline.cjs','reading.cjs','scan_route.cjs','compare_route.cjs','form_response.cjs','Run-Detour.ps1','detour.cjs','word_target.cjs','transfer_route.cjs','reference_route.cjs','capture_edges.cjs','browser_grip.cjs','review_board.cjs','paired_session.py','test_paired_session.py','transition_audit.py','test_transition_audit.py','score_gate.py','test_score_gate.py','compare.py','test_compare.py','whole_session.py','test_whole_session.py','circuit_report.py',
                   'test_circuit_report.py','continuity_report.py','test_continuity_report.py','ratings.csv','sessions.csv') {
     # Never distribute populated study registers.
@@ -82,7 +82,8 @@ try {
             throw "Release differs from tested binary $file"
         }
     }
-    Copy-Item -LiteralPath "$src\START-HERE.txt" -Destination $binary
+    Copy-Item -LiteralPath "$src\LICENSE" -Destination $binary
+    Copy-Item -LiteralPath "$src\docs\START-HERE.txt" -Destination $binary
     Copy-Item -LiteralPath "$src\study\DEMO.md" -Destination $binary
     Copy-Item -LiteralPath "$src\study\CONTINUITY.md" -Destination $binary
     Copy-Item -LiteralPath "$src\study\CIRCUIT.md" -Destination $binary

@@ -110,6 +110,14 @@ internal static class ReadingStudy
         var reason=await Desktop.DeliverWheel(null,-8,origin,1,()=>Task.FromResult<Pane?>(origin with{Id="other"}),
             sent.Add,NoDelay,default);
         Checks.Check(sent.SequenceEqual([-1])&&reason!=null,"nested panel change breaks the Robot burst");
+        sent.Clear();
+        var timer=System.Diagnostics.Stopwatch.StartNew();
+        bool delayed=false;
+        await Desktop.DeliverWheel(null,-2,origin,1,()=>{
+            delayed=timer.ElapsedMilliseconds>=12;
+            return Task.FromResult<Pane?>(delayed?origin with{Percent=1}:origin);
+        },sent.Add,NoDelay,default);
+        Checks.Check(delayed&&sent.SequenceEqual([-1,-1]),"wait for a late pane update without replaying a wheel tick");
         foreach(int direction in new[]{-1,1})
         foreach(bool robot in new[]{false,true})
         foreach(string fault in new[]{"jump","delayed","stalled","changed","replaced","reversed","growing","mid-stall","cancel","invalid","edge"}){

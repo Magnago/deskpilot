@@ -177,7 +177,83 @@ internal static class CaptureTrials
             Check(Reject("["+command.Replace("Meridian",bad)+"]"),"invalid proposal");
         var review=new ResultReview();
         Check(review.Defer("corrected",true,2,next)&&review.Checks==1,"corrected reply gets independent review");
+        VisualAction agreed=new("verified");
+        Check(review.MovingAnswer(owner,next,owner,next with{Jpeg=[4]},agreed)==null,"first change always gets another observation");
         Check(!review.Confirm(owner,next,owner,next with{Jpeg=[4]}),"reject stale confirmation");
+        Check(review.MovingAnswer(owner,next,owner,next with{Jpeg=[5]},agreed)==null,"unreviewed replacement is never reported");
+        Check(review.Defer("replacement",true,3,next),"replacement answer gets its own review");
+        Check(review.MovingAnswer(owner,next,owner,next,agreed)==null,"a still view uses the exact confirmation");
+        Check(review.MovingAnswer(owner,next,owner,next with{Jpeg=[5]},new("click",X:1,Y:1))==null,"moving page never excuses an action");
+        Check(review.MovingAnswer(owner,next,owner,next with{Jpeg=[5]},agreed) is {} moving&&
+            moving.StartsWith("replacement")&&moving.EndsWith(ResultReview.MovingNote),"moving page answer carries its limitation");
+        Check(Desktop.AfterAbandoned(new(1,1),new Point(9,9),new(9,9))==new Point(9,9)&&
+            Desktop.AfterAbandoned(new(1,1),new Point(9,9),new(9,8))==new Point(1,1)&&
+            Desktop.AfterAbandoned(new(1,1),null,new(9,9))==new Point(1,1),"only the controller's own landing replaces the tracked pointer");
+        Check(Desktop.SoleEditor([(false,true,false),(true,true,false)])==1&&Desktop.SoleEditor([(true,true,false),(true,true,false)])==-1&&
+            Desktop.SoleEditor([(true,false,false)])==-1&&Desktop.SoleEditor([(true,true,true)])==-1&&
+            Desktop.SoleEditor([(false,true,false)])==-1&&Desktop.SoleEditor([])==-1,"suggestions resolve only to one open writable public box");
+        const string story="https://www.bbc.com/news/videos/crpddqddle8o",other="https://www.bbc.com/news/articles/c0abc123def";
+        Check(PageLinks.Resolve("Source: {page}.",story,[story])=="Source: "+story+"."&&
+            PageLinks.Resolve("Source: https://{page}",story,[story])=="Source: "+story&&
+            PageLinks.Resolve("At {page}",null,[])=="At (page address unavailable)","page token becomes the exact address");
+        Check(PageLinks.Resolve("See https://www.bbc.com/news/videos/crpddqdd1e8o.",other,[other,story])=="See "+story+".","one misread character is repaired");
+        foreach(var keep in new[]{"https://www.bbc.com/news/videos/zzzzzzzzle8o","https://example.org/news/videos/crpddqdd1e8o","https://www.bbc.com/sport/videos/crpddqdd1e8o","https://www.bbc.com/news"})
+            Check(PageLinks.Resolve(keep,other,[other,story])==keep,"unrelated link stays as written");
+        Check(!PageLinks.Misread("https://a.org/list/product-1001","https://a.org/list/product-1002")&&
+            !PageLinks.Misread("https://a.org/x?id=1","https://a.org/x?id=2"),"numbered neighbours are different pages");
+        static byte[] Page(int shift,bool twice=false,bool flat=false){
+            using var image=new Bitmap(800,700);
+            using(var g=Graphics.FromImage(image)){
+                g.Clear(Color.White);
+                using var font=new Font("Arial",15);
+                if(!flat)foreach(int y in twice?new[]{250,400}:new[]{250})g.DrawString("Open the annual report",font,Brushes.Black,300,y+shift);
+            }
+            using var s=new MemoryStream();image.Save(s,System.Drawing.Imaging.ImageFormat.Png);return s.ToArray();
+        }
+        {
+            int look=0;
+            static byte[] Bars(int shift){
+                using var image=new Bitmap(300,300);
+                using(var g=Graphics.FromImage(image)){g.Clear(Color.White);for(int y=-300;y<600;y+=70)g.FillRectangle(Brushes.Black,0,y+shift,300,35);}
+                using var s=new MemoryStream();image.Save(s,System.Drawing.Imaging.ImageFormat.Png);return s.ToArray();
+            }
+            var frames=new[]{Bars(0),Bars(-15),Bars(-40),Bars(-40),Bars(-60)};
+            Check(Task.Run(()=>ScrollRest.Wait(()=>Task.FromResult(frames[look++]),()=>look*100,default)).GetAwaiter().GetResult()&&look==4,"picture is taken only after a scroll comes to rest");
+            look=0;
+            Check(!Task.Run(()=>ScrollRest.Wait(()=>Task.FromResult(Bars(look++%2*30)),()=>look*100,default)).GetAwaiter().GetResult()&&look<=10,"a moving page has a time limit");
+        }
+        Check(PageShift.Find(Page(0),Page(90),400,262)==90&&PageShift.Find(Page(0),Page(-60),400,262)==-60&&PageShift.Find(Page(0),Page(0),400,262)==0,"follow one shifted target");
+        Check(PageShift.Find(Page(0),Page(0,twice:true),400,262)==null&&PageShift.Find(Page(0,flat:true),Page(0,flat:true),400,262)==null&&
+            PageShift.Find(Page(0),Page(0,flat:true),400,262)==null,"two matches, blank space or a missing target are never followed");
+        foreach(var (helper,carry,expected) in new[]{(true,true,"ok"),(false,true,"lost"),(true,false,"lost")}){
+            int step=0;string outcome="ok";
+            Desktop.GripState Read()=>step==0?new(1,1,1,0):step==1?new(1,9,9,0):new(1,8,8,0);
+            var grip=new Desktop.Grip(1,Read,default,carry?s=>helper&&s.Capture==9:null);
+            try{grip.Run(_=>{},()=>{step=1;grip.Guard();grip.Guard();return Task.CompletedTask;},()=>{}).GetAwaiter().GetResult();}
+            catch(Handoff){outcome="lost";}
+            Check(outcome==expected,"only the verified drag helper may take over a page drag");
+        }
+        {
+            int step=0;bool lost=false;
+            var grip=new Desktop.Grip(1,()=>step==0?new(1,1,1,0):step==1?new(1,9,9,0):new(1,10,10,0),default,s=>true);
+            try{grip.Run(_=>{},()=>{step=1;grip.Guard();step=2;grip.Guard();return Task.CompletedTask;},()=>{}).GetAwaiter().GetResult();}
+            catch(Handoff){lost=true;}
+            Check(lost,"a second owner during a drag always stops");
+        }
+        Check(Desktop.Encloses(new(195,659,1281,195),new(235,784,173,60))&&!Desktop.Encloses(new(195,659,173,60),new(195,659,170,58))&&
+            !Desktop.Encloses(new(0,0,100,100),new(90,90,40,40))&&!Desktop.Encloses(new(0,0,100,100),System.Windows.Rect.Empty),"only a clearly larger panel may resolve to the control inside it");
+        Check(Desktop.InlineInsertion.Arrived("Anne"," book"," of",3,"Anne of book")==Desktop.EntryStatus.Present&&
+            Desktop.InlineInsertion.Arrived("Anne"," book"," of",3,"Anne o book")==Desktop.EntryStatus.Pending&&
+            Desktop.InlineInsertion.Arrived("Anne"," book"," of",3,"Anne book of")==Desktop.EntryStatus.Mismatch,"late cursor report uses the exact box value only");
+        var box=new Desktop.Field(true,false,false,false,1,new(10,10,200,30),"1.2",false);
+        var richer=box with{RuntimeId="3.4",Area=new(8,8,220,34)};
+        Check(Desktop.Replaces(box,richer,"L","L")&&!Desktop.Replaces(box,richer,"","L")&&!Desktop.Replaces(box,richer,"LL","L")&&
+            !Desktop.Replaces(box,richer,"","")&&!Desktop.Replaces(box,box,"L","L")&&
+            !Desktop.Replaces(box,richer with{Sensitive=true},"L","L")&&!Desktop.Replaces(box,richer with{Address=true},"L","L")&&
+            !Desktop.Replaces(box,richer with{Edit=false},"L","L")&&!Desktop.Replaces(box,richer with{Area=new(10,300,200,30)},"L","L"),
+            "continue only in a same-place public editor holding exactly the sent prefix");
+        Check(Workspace.PauseReason(true,new InvalidOperationException()).Contains("mouse or keyboard")&&
+            Workspace.PauseReason(false,new OperatorIntervention("Lost focus."))=="Lost focus.","pause names its cause");
     }
     // Compare the actual instructions and parser from each installed release.
     // Instructions is const, so a normal reference would inline the new prompt in both arms.

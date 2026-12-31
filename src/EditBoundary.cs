@@ -108,7 +108,15 @@ internal sealed partial class Desktop
     }
 
     internal static WordRange? ReadWord(AutomationElement node)=>ReadRange(node,false,false);
-    internal static WordRange? ReadRange(AutomationElement node,bool transfer,bool allowReadOnly){
+    internal static bool EmptyBrowserMarker(string actual,string line,string selection,string framework)=>
+        actual==""&&line=="\ufffc"&&selection==""&&framework=="Chrome";
+    // Chromium projects an empty field's hint as document text. The empty value
+    // is authoritative. Range operations can clip the projection to its first
+    // character, so accept the start of the declared hint and nothing else.
+    internal static bool EmptyBrowserHint(string actual,string line,string selection,string framework,string? name,string? help)=>
+        actual==""&&line!=""&&selection==""&&framework=="Chrome"&&
+        (name?.StartsWith(line,StringComparison.Ordinal)==true||help?.StartsWith(line,StringComparison.Ordinal)==true);
+    internal static WordRange? ReadRange(AutomationElement node,bool transfer,bool allowReadOnly,bool allowEmptyBrowser=false,bool allowHint=false){
         var type=node.Current.ControlType;
         if(type!=ControlType.Edit&&type!=ControlType.Document||node.Current.IsPassword||!node.Current.IsEnabled||
            !node.TryGetCurrentPattern(TextPattern.Pattern,out var raw)||raw is not TextPattern pattern||
@@ -134,6 +142,14 @@ internal sealed partial class Desktop
         // Some Windows providers include one terminal paragraph mark only
         // in ValuePattern. Require the same convention at each later read.
         if(actual==line+"\r")return result with{ValueTail="\r"};
+        // Chromium can expose one object marker for an empty edit. Only the
+        // initial insertion probe may fall back to monitored empty-field entry.
+        if(allowEmptyBrowser&&transfer&&!allowReadOnly&&type==ControlType.Edit&&actual==""&&
+           (EmptyBrowserMarker(actual,line,word,node.Current.FrameworkId)||
+            allowHint&&EmptyBrowserHint(actual,line,word,node.Current.FrameworkId,node.Current.Name,node.Current.HelpText))&&
+           selected.CompareEndpoints(TextPatternRangeEndpoint.Start,selected,TextPatternRangeEndpoint.End)==0&&
+           doc.GetChildren().Length==0&&node.Current.HasKeyboardFocus&&!node.Current.IsOffscreen&&
+           value.Current.Value=="")return new WordRange("","","");
         if(actual!=line)throw new Reobserve("Text and selection disagree. Check the editor.");
         return result;
     }

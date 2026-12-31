@@ -134,7 +134,14 @@ internal static class InputPacing
     };
     internal static async Task Wheel(Pace pace,long start,VideoFeed? feed,CancellationToken stop){
         await Task.Delay(WheelMinimum(pace),stop);
-        while(Environment.TickCount64-start<300&&feed?.RecentMotion(start,55)==true)
+        if(feed==null)return;
+        // Robot can finish dispatch before the compositor publishes even
+        // the first wheel frame. Bound the observation, then rely on the
+        // ordinary fresh-frame check. A timeout never confirms movement.
+        if(pace==Pace.Robot){
+            while(Environment.TickCount64-start<300&&!feed.Settled(start,75))
+                await Task.Delay(16,stop);
+        }else while(Environment.TickCount64-start<300&&feed.RecentMotion(start,55))
             await Task.Delay(16,stop);
     }
     // A newly committed document may briefly show a solid canvas plus

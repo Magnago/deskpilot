@@ -1,23 +1,24 @@
-DeskPilot 8.10.0 preview 99 | Academic robotics build for Windows x64
+DeskPilot 8.10.0 preview 115 | Academic robotics build for Windows x64
 
-Panel screenshots keep partially covered edge pixels at fractional scales.
-Inspect the selected boundaries before saving a preview.
+Settings has two main choices, Mode and Model. Human starts at natural
+pace and shows a live time estimate. Robot skips simulated delays.
+Both start with automatic actions and window selection. Esc stops a run.
+Click the bar from your chosen app. Its images may be sent to the model.
 
-Settings > Human offers an optional target duration for each run.
-Choose a longer time limit separately. A target is an estimate.
-For an unknown length, try "Read the full report and summarize it".
-For a known length, try "Read this 6800-word report and summarize it".
-Timed comparisons budget for later views when scrolling. An explicit
-count of three to six options can increase that allowance.
-When Windows cannot measure the reading pane, the robot may stop early
-to inspect the page. Check that every required passage was visible.
-In browser comparisons, a return scroll can pass familiar views while
-the images still match in reverse order. Check changed entries again.
-Use Natural pace to disable timed reading. Robot ignores the target.
+The Model dropdown offers Terra Medium, Haiku Medium, Terra Low and
+Haiku API. Terra Medium defaults to Fast, which may use more allowance.
+To change models after starting a session, end that session first.
 
-Settings > Human > Simulate typos is optional and starts off.
-Use only for non-sensitive document drafts. Stop and inspect the text
-if interrupted. Robot mode never adds typing mistakes.
+Advanced contains inference, live vision, the 60-minute default limit,
+automation and window controls, guides, pinning and the local calculator.
+For manual selection turn off Auto context, click Select window, focus
+the app and press Ctrl+Shift+F9.
+
+Human starts with Simulate typos enabled for verified Word and Notepad
+prose only. A temporary extra letter can be inserted even in exact-copy
+prose. The correction is checked. If interrupted, inspect the document.
+Normal browser typing still works without simulated errors. Passwords
+and sensitive fields remain excluded. Turn this off in Advanced.
 
 For insertion, place the caret in a supported editable field and
 leave it focused. If the field changes, inspect the text before

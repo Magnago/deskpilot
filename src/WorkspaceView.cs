@@ -7,27 +7,47 @@ internal sealed partial class Workspace
     const string Hint="Ask DeskPilot";
     // Widths in 96-dpi units. The bar grows with the request, then wraps.
     const int Slim=236,Full=440,Card=520,Most=8;
-    readonly ChoiceStrip provider=new("Model",0,"Terra · Med","Haiku · Med","Terra · Low","Haiku API"),
+    readonly FlightPicker provider=new(){AccessibleName="Model",
+        Items={"Terra · Medium","Haiku · Medium","Terra · Low","Haiku API"},SelectedIndex=0};
+    readonly ChoiceStrip modePicker=new("Mode",0,"Human","Robot"),
         inference=new("Inference",1,"Standard","Fast (more usage)"),
         video=new("Live vision",0,"Hybrid","Sheet","Frames","Snapshots"),
-        duration=new("Task time limit",2,"3 min","6 min","15 min","30 min","60 min");
-    readonly FlightPicker modePicker=new(){AccessibleName="Mode",
-        Items={"Human","Robot"},SelectedIndex=0};
-    readonly FlightPicker targetPicker=new(){AccessibleName="Human task target",
-        Items={"Natural pace","Target 15 sec","Target 30 sec","Target 1 min","Target 5 min","Target 15 min","Target 30 min"},SelectedIndex=0};
-    static readonly int[] Targets=[0,15,30,60,300,900,1800];
-    internal int TargetSeconds=>SelectedPace==Pace.Humanized?Targets[targetPicker.SelectedIndex]:0;
-    internal Pace SelectedPace=>modePicker.SelectedItem switch{
-        "Human"=>Pace.Humanized,"Robot"=>Pace.Robot,_=>throw new InvalidOperationException("Choose a mode.")};
+        duration=new("Task time limit",3,"6 min","15 min","30 min","60 min","120 min");
+    internal Pace SelectedPace=>modePicker.SelectedIndex switch{
+        0=>Pace.Humanized,1=>Pace.Robot,_=>throw new InvalidOperationException("Choose a mode.")};
+    internal bool AutoEstimate=>SelectedPace==Pace.Humanized;
+    internal bool DraftCorrections=>SelectedPace==Pace.Humanized&&draftCorrections.Checked;
+    bool advanced;
+    readonly FlightButton more=new("Advanced",soft:true);
+    readonly Label modeHint=Description("Mode description"),modelHint=Description("Model description"),
+        summary=Description("Automation status");
+    static Label Description(string name)=>new(){AccessibleName=name,BackColor=Flight.Base,ForeColor=Flight.Soft,
+        TextAlign=ContentAlignment.MiddleLeft,Font=Flight.Face(9),AutoEllipsis=true,UseMnemonic=false};
+    void DescribeSettings(){
+        modeHint.Text=AutoEstimate?(DraftCorrections?"Natural pace   ·   Live estimates   ·   Typos in local drafts":"Natural pace   ·   Live estimates"):"Fastest pace with no simulated delays.";
+        modelHint.Text=chat!=null?"End the session to change models.":Mode switch{
+            Provider.TerraFast=>"Codex   ·   Fast inference uses more of your allowance.",
+            Provider.Terra or Provider.TerraLow=>"Codex   ·   Standard inference",
+            Provider.Subscription=>"Claude Code   ·   Subscription",
+            _=>"Haiku API   ·   Requires an API key"
+        };
+        summary.Text=(autoMode.Checked?"Auto actions":"Observe only")+"   ·   "+
+            (autoContext.Checked?"Auto window":"Manual window")+"   ·   "+Minutes[duration.SelectedIndex]+" min limit";
+        summary.ForeColor=autoMode.Checked&&autoContext.Checked?Flight.Mint:Flight.Sky;
+    }
     readonly FlightButton send=new("Send","send"),chatButton=new("Conversation","chat"),settings=new("Settings","tune"),
         pause=new("Pause   F8",soft:true),close=new("End session",soft:true),chrome=new("Select window",soft:true),
         talk=new("Chat"),details=new("Activity"),screenshots=new("Screenshots",soft:true),min=new("Minimize","min"),exit=new("Quit DeskPilot","quit"),
         fold=new("Collapse","up");
-    readonly FlightSwitch draftCorrections=new("Simulate typos"){Checked=false};
+    readonly FlightButton estimate=new("Estimate time",soft:true);
+    readonly FlightSwitch draftCorrections=new("Simulate typos"){Checked=true};
     readonly FlightSwitch autoMode=new("Auto mode");
     readonly Label autoInfo=new(){Text="Act on screen. No routine prompts.",ForeColor=Flight.Soft,BackColor=Flight.Base,TextAlign=ContentAlignment.MiddleLeft,Font=Flight.Face(9)};
     readonly FlightSwitch autoContext=new("Auto context");
-    readonly Label contextInfo=new(){Text="The model can see the active window for your request.",ForeColor=Flight.Soft,BackColor=Flight.Base,TextAlign=ContentAlignment.MiddleLeft,Font=Flight.Face(9)};
+    const string AutoContextHint="Uses the app you just left. Images may be shared.";
+    readonly Label autoWindow=new(){Text="Window  ·  Auto",AccessibleName="Automatic window selection",TextAlign=ContentAlignment.MiddleCenter,
+        BackColor=Flight.Base,ForeColor=Flight.Mint,Font=Flight.Face(10,true)};
+    readonly Label contextInfo=new(){Text=AutoContextHint,ForeColor=Flight.Soft,BackColor=Flight.Base,TextAlign=ContentAlignment.MiddleLeft,Font=Flight.Face(9)};
     readonly FlightSwitch pin=new("Always on top"),cues=new("Visual guides");
     readonly ConversationView feed=new();
     readonly ToolTip hints=new(){InitialDelay=450,ReshowDelay=150,AutoPopDelay=7000};
@@ -81,7 +101,7 @@ internal sealed partial class Workspace
         meter.TextChanged+=(_,_)=>hints.SetToolTip(meter,meter.Text);
         status.TextChanged+=(_,_)=>hints.SetToolTip(status,status.Text);
         send.TabIndex=1;chatButton.TabIndex=2;settings.TabIndex=3;
-        Controls.AddRange([input,send,chatButton,settings,workingText,status,pause,close,log,feed,talk,details,fold,meter,screenshots,provider,inference,modePicker,targetPicker,draftCorrections,video,duration,cues,chrome,pin,autoMode,autoInfo,autoContext,contextInfo,min,exit,prefsLabel,keysLabel,..settingsLabels]);
+        Controls.AddRange([input,send,chatButton,settings,workingText,status,pause,close,log,feed,talk,details,fold,meter,screenshots,modePicker,provider,modeHint,modelHint,summary,more,inference,estimate,draftCorrections,video,duration,cues,chrome,autoWindow,pin,autoMode,autoInfo,autoContext,contextInfo,min,exit,prefsLabel,keysLabel,..settingsLabels]);
         foreach(var b in new[]{chatButton,settings,send,fold,min,exit})hints.SetToolTip(b,b.Text);
 
         hints.SetToolTip(video,"Hybrid, Sheet and Frames use Windows live capture with a system border. Snapshots captures one view at a time. All modes use Windows mouse and keyboard input.");
@@ -92,15 +112,39 @@ internal sealed partial class Workspace
         hints.SetToolTip(inference,"Terra Medium only. Fast may use more of your Codex allowance. End session to change.");
         hints.SetToolTip(provider,"Terra Medium and Low use ChatGPT via Codex. Haiku Medium uses Claude Code. Haiku API uses ANTHROPIC_API_KEY. End session to change.");
         hints.SetToolTip(modePicker,"Human paces the robot's actions. Robot skips simulated delays. Both check targets and stop on takeover.");
-        hints.SetToolTip(draftCorrections,"Optional occasional typing slips in verified Notepad and Word drafts. Exact text is checked after correction. An interruption can leave a partial edit.");
-        hints.SetToolTip(targetPicker,"Optional Human target for one task. Counts new prose locally during reading. No waiting at the end. The time limit still stops the run.");
-        modePicker.SelectedIndexChanged+=(_,_)=>{
-            draftCorrections.Enabled=modePicker.Enabled&&SelectedPace==Pace.Humanized;
-            targetPicker.Enabled=modePicker.Enabled&&SelectedPace==Pace.Humanized;
+        hints.SetToolTip(draftCorrections,"Occasional typing slips in verified Notepad and Word drafts. Exact text is checked after correction. An interruption can leave a partial edit.");
+        hints.SetToolTip(estimate,"Plan a manual review locally using text or word counts. No model or desktop actions.");
+        estimate.Click+=(_,_)=>{
+            if(Busy)return;
+            using var dialog=new ReviewEstimateDialog();
+            dialog.ShowDialog(this);
         };
+        more.Click+=(_,_)=>{
+            advanced=!advanced;
+            DescribeSettings();
+            ArrangeView();
+        };
+        modePicker.SelectionChanged+=()=>{
+            draftCorrections.Enabled=modePicker.Enabled&&AutoEstimate;
+            DescribeSettings();
+        };
+        draftCorrections.CheckedChanged+=(_,_)=>DescribeSettings();
+        provider.SelectedIndexChanged+=(_,_)=>DescribeSettings();
+        inference.SelectionChanged+=DescribeSettings;
+        duration.SelectionChanged+=DescribeSettings;
+        autoMode.CheckedChanged+=(_,_)=>DescribeSettings();
+        hints.SetToolTip(summary,"Auto actions use the mouse and keyboard. Auto window may share images of the app you just left. Change these in Advanced.");
         hints.SetToolTip(autoContext,"Use the window in front before you click the bar. Images may be sent to the selected model when needed.");
-        autoContext.CheckedChanged+=(_,_)=>{TrackFocus(autoContext.Checked);contextInfo.Text=autoContext.Checked?
-            "The model can see the active window for your request.":"Select a window manually for new tasks.";};
+        hints.SetToolTip(autoWindow,"Click the bar from the app you want to use. No shortcut needed.");
+        hints.SetToolTip(chrome,"Focus the desired window and press "+PickerShortcut+" to select it for the next request.");
+        autoContext.CheckedChanged+=(_,_)=>{
+            selected=null;
+            DescribeSettings();
+            TrackFocus(autoContext.Checked);
+            chrome.Enabled=!autoContext.Checked&&running==null;
+            contextInfo.Text=autoContext.Checked?AutoContextHint:"Select window, then press "+PickerShortcut+" in that app.";
+            ArrangeView();
+        };
         hints.SetToolTip(pin,"Keep the idle bar above other windows");
         hints.SetToolTip(this,"Drag to move   ·   Double-click the plane to center");
         chatButton.Click+=(_,_)=>ShowDrawer(drawer is Drawer.Chat or Drawer.Activity?Drawer.None:Drawer.Chat);
@@ -132,6 +176,8 @@ internal sealed partial class Workspace
     }
     void ShowDrawer(Drawer next){
         drawer=next;
+        if(next!=Drawer.Settings)advanced=false;
+        else DescribeSettings();
         if(next==Drawer.Chat)unread=false;
         ArrangeView();
         if(next==Drawer.Chat)feed.Arrange();
@@ -143,14 +189,25 @@ internal sealed partial class Workspace
         if(running==null||IsDisposed||!IsHandleCreated)return;
         var elapsed=Environment.TickCount64-busyStart;
         var waiting=running.IsCancellationRequested?(pausing?"Pausing…":"Stopping…"):
-            selecting?"Press Ctrl + Shift + J":null;
-        workingText.Text=waiting==null?WorkingBadge.Caption(elapsed):"Waiting";
-        if(Desktop.InFront(Handle)||badgeFailed){working.Dismiss();return;}
-        try{working.UpdateView(Screen.FromControl(this).WorkingArea,DeviceDpi,elapsed,waiting,chat?.Activity??"Starting");}
+            selecting?"Press "+PickerShortcut:null;
+        string? left=waiting==null?forecast?.Caption:null;
+        workingText.Text=waiting==null?left??WorkingBadge.Caption(elapsed):"Waiting";
+        if(Desktop.InFront(Handle)||badgeFailed){Tuck(false);working.Dismiss();return;}
+        try{working.UpdateView(Screen.FromControl(this).WorkingArea,DeviceDpi,elapsed,waiting,chat?.Activity??"Starting",left);Tuck(!selecting);}
         catch(Exception e)when(e is InvalidOperationException or System.Runtime.InteropServices.ExternalException){
             // An unavailable overlay should not end a task or steal focus.
-            working.Dismiss();badgeFailed=true;
+            working.Dismiss();badgeFailed=true;Tuck(false);
         }
+    }
+    // The badge stands in for the bar during a task, so only one is ever visible.
+    // The window keeps its handle and taskbar button. Activating it brings it back.
+    // Choosing a window by hand has no Esc shortcut, so the bar stays for that.
+    bool tucked;
+    internal bool Tucked=>tucked;
+    internal void Tuck(bool away){
+        if(tucked==away||IsDisposed)return;
+        tucked=away;Opacity=away?0:1;
+        if(away)plate.Conceal();else SyncPlate();
     }
     void StartRun(){
         TopMost=false;ShowDrawer(Drawer.None);
@@ -158,7 +215,7 @@ internal sealed partial class Workspace
         UpdateWorking();pulse.Start();
     }
     void EndRun(bool keepTarget=false){
-        pulse.Stop();working.Dismiss();TopMost=pin.Checked;
+        pulse.Stop();working.Dismiss();Tuck(false);TopMost=pin.Checked;
         unread=keepTarget;
         ShowDrawer(keepTarget?Drawer.None:Drawer.Chat);
     }
@@ -178,6 +235,7 @@ internal sealed partial class Workspace
             var work=Screen.FromControl(this).WorkingArea;
             bool chatOpen=drawer is Drawer.Chat or Drawer.Activity;
             bool prefs=drawer==Drawer.Settings;
+            bool basic=prefs&&!advanced,extra=prefs&&advanced;
             bool sending=input.TextLength>0;
             int room=work.Width-D(16),lead=D(43),line,cluster=Cluster(sending);
             const TextFormatFlags plain=TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.TextBoxControl;
@@ -194,7 +252,7 @@ internal sealed partial class Workspace
             barHeight=stacked?D(11)+h+D(41):D(42);
             stateHeight=Busy?D(44):0;
             int top=barHeight+stateHeight;
-            int body=prefs?D(499):drawer==Drawer.Chat?Math.Clamp(feed.MeasureHeight(width-D(22))+D(104),D(210),D(396)):chatOpen?D(396):0;
+            int body=prefs?D(advanced?424:250):drawer==Drawer.Chat?Math.Clamp(feed.MeasureHeight(width-D(22))+D(104),D(210),D(396)):chatOpen?D(396):0;
             body=Math.Min(body,Math.Max(0,work.Height-top-D(32)));
             int tall=top+body;
             radius=stacked||drawer!=Drawer.None||Busy?D(20):tall/2f;
@@ -209,7 +267,7 @@ internal sealed partial class Workspace
             else if(input.SelectionLength==0)input.ScrollToCaret();
             send.Visible=sending;
             chatButton.Selected=chatOpen;settings.Selected=prefs;
-            int progress=running!=null?D(82):0;
+            int progress=running!=null?D(forecast!=null?115:82):0;
             At(workingText,D(39),barHeight+D(3),progress,D(37),running!=null);
             At(status,D(39)+progress,barHeight+D(3),width-D(263)-progress,D(37),Busy);
             At(pause,width-D(222),barHeight+D(5),D(104),D(32),Busy);
@@ -227,30 +285,45 @@ internal sealed partial class Workspace
             At(feed,D(11),top+D(55),width-D(22),body-D(102),drawer==Drawer.Chat);
             At(log,D(22),top+D(60),width-D(44),body-D(109),drawer==Drawer.Activity);
             At(meter,D(23),tall-D(42),width-D(46),D(36),chatOpen);
-            At(prefsLabel,D(24),top+D(10),D(98),D(36),prefs);
-            At(draftCorrections,D(128),top+D(10),width-D(224),D(36),prefs);
+            prefsLabel.Text=advanced?"Advanced":"Settings";
+            more.Text=advanced?"Back":"Advanced";
+            At(prefsLabel,D(24),top+D(10),D(126),D(36),prefs);
             At(min,width-D(88),top+D(12),D(32),D(32),prefs);
             At(exit,width-D(50),top+D(12),D(32),D(32),prefs);
-            int row=Math.Min(D(44),(body-D(250))/5);
-            Control[] groups=[provider,inference,modePicker,video,duration];
-            for(int i=0;i<groups.Length;i++){
-                int y=top+D(54)+row*i;
-                At(settingsLabels[i],D(24),y,D(104),row-D(7),prefs);
-                if(groups[i]==modePicker){
-                    int pickerHeight=modePicker.PreferredHeight;
-                    At(modePicker,D(128),y+Math.Max(0,(row-D(7)-pickerHeight)/2),D(116),pickerHeight,prefs);
-                    At(targetPicker,D(256),y+Math.Max(0,(row-D(7)-pickerHeight)/2),width-D(274),pickerHeight,prefs);
-                }else At(groups[i],D(128),y,width-D(146),row-D(7),prefs);
+            At(more,advanced?D(158):width-D(140),advanced?top+D(10):tall-D(49),D(116),D(36),prefs);
+            int x=D(124), span=width-x-D(24);
+            int yMode=top+D(53), yModel=top+D(122);
+            At(settingsLabels[2],D(24),yMode,D(94),D(36),basic);
+            At(modePicker,x,yMode,span,D(36),basic);
+            At(modeHint,x+D(4),yMode+D(37),span-D(4),D(24),basic);
+            At(settingsLabels[0],D(24),yModel,D(94),D(34),basic);
+            At(provider,x,yModel+Math.Max(0,(D(34)-provider.PreferredHeight)/2),span,provider.PreferredHeight,basic);
+            At(modelHint,x+D(4),yModel+D(35),span-D(4),D(24),basic);
+            At(summary,D(24),tall-D(49),width-D(174),D(36),basic);
+
+            // Keep the less frequently used controls on their own page.
+            int row=Math.Min(D(45),(body-D(116))/7);
+            int start=top+D(54);
+            void AdvancedRow(int label,Control control,int i){
+                int y=start+i*row;
+                At(settingsLabels[label],D(24),y,D(94),row-D(7),extra);
+                At(control,x,y,span,row-D(7),extra);
             }
-            int opts=tall-D(104);
-            At(autoMode,D(25),opts-D(90),D(145),D(36),prefs);
-            At(autoInfo,D(175),opts-D(90),width-D(187),D(36),prefs);
-            At(autoContext,D(25),opts-D(45),D(145),D(36),prefs);
-            At(contextInfo,D(175),opts-D(45),width-D(187),D(36),prefs);
-            At(cues,D(25),opts,D(138),D(36),prefs);
-            At(pin,D(178),opts,D(150),D(36),prefs);
-            At(chrome,width-D(167),opts,D(149),D(36),prefs);
-            At(keysLabel,D(10),tall-D(45),width-D(20),D(30),prefs);
+            AdvancedRow(1,inference,0);
+            AdvancedRow(3,video,1);
+            AdvancedRow(4,duration,2);
+            int opts=start+row*3;
+            At(autoMode,D(25),opts,D(145),row-D(4),extra);
+            At(autoInfo,D(175),opts,width-D(187),row-D(4),extra);
+            At(autoContext,D(25),opts+row,D(145),row-D(4),extra);
+            At(contextInfo,D(175),opts+row,width-D(187),row-D(4),extra);
+            At(cues,D(25),opts+2*row,D(138),row-D(4),extra);
+            At(pin,D(178),opts+2*row,D(150),row-D(4),extra);
+            At(chrome,width-D(167),opts+2*row,D(149),row-D(4),extra&&!autoContext.Checked);
+            At(autoWindow,width-D(167),opts+2*row,D(149),row-D(4),extra&&autoContext.Checked);
+            At(draftCorrections,D(25),opts+3*row,D(190),row-D(4),extra&&AutoEstimate);
+            At(estimate,width-D(167),opts+3*row,D(149),row-D(4),extra&&!Busy);
+            At(keysLabel,D(10),tall-D(45),width-D(20),D(30),extra);
         }finally{ResumeLayout();arranging=false;}
         if(goal==Bounds&&Region!=null){glide.Stop();Place(goal);return;}
         // Motion shows where the extra room comes from. Respect the Windows setting.
@@ -290,7 +363,7 @@ internal sealed partial class Workspace
         SyncPlate();Invalidate();
     }
     void SyncPlate(){
-        if(!initialized||plateFailed||IsDisposed||!IsHandleCreated||!Visible)return;
+        if(!initialized||plateFailed||tucked||IsDisposed||!IsHandleCreated||!Visible)return;
         try{plate.Follow(Handle,Bounds,Math.Min(radius,Height/2f),DeviceDpi/96f,input.Focused);}
         catch(Exception e)when(e is InvalidOperationException or System.Runtime.InteropServices.ExternalException){
             plateFailed=true;plate.Conceal();
@@ -304,8 +377,9 @@ internal sealed partial class Workspace
         if(drawer!=Drawer.None){
             g.DrawLine(rule,D(21),y,width-D(21),y);
             if(drawer==Drawer.Settings){
-                g.DrawLine(rule,D(21),tall-D(53),width-D(21),tall-D(53));
-                g.DrawLine(rule,D(21),tall-D(208),width-D(21),tall-D(208));
+                int gap=D(advanced?53:62);
+                g.DrawLine(rule,D(21),tall-gap,width-D(21),tall-gap);
+
             }
         }
         if(Busy){

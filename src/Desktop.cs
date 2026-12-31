@@ -181,6 +181,7 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
                 token.ThrowIfCancellationRequested();
                 Cursor.Position=expected;
             }
+            Placed=expected;
             progress?.Invoke(expected);
             if(pace!=Pace.Robot)await Task.Delay(human?.MotionTick(curved?.Progress??fraction)??12,token);
             // A display refresh may report a stale position briefly. Never click until it settles.
@@ -311,6 +312,12 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
             return Successor(from,known,ours);
         },()=>Task.Delay(80,stop),stop);
 
+    // Last position this controller sent the pointer to. A step abandoned after
+    // travel leaves the pointer there without any operator involvement.
+    internal Point? Placed{get;private set;}
+    // Only the controller's own exact position can replace the tracked one.
+    // Any other position still counts as an operator movement.
+    internal static Point AfterAbandoned(Point tracked,Point? placed,Point actual)=>placed==actual?actual:tracked;
     internal static void RequireStill(Point expected,Point actual){
         if(actual!=expected)throw new OperatorIntervention("Pointer moved during observation. Check partial work.");
     }

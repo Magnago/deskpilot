@@ -178,6 +178,9 @@ static class Checks
     }
     [STAThread]
     static int Main(string[] args){
+        if(args is ["--window-pick-check"])return WindowPickChecks.LocalWindows();
+        if(args is ["--pace-check"]){Task.Run(NaturalPaceChecks.Run).GetAwaiter().GetResult();return 0;}
+        if(args is ["--forecast-check"])return TaskForecastChecks.Session().GetAwaiter().GetResult();
         if(args is ["--badge-preview",var output]){
             using var sheet=new Bitmap(714,248);
             using var gfx=Graphics.FromImage(sheet);
@@ -190,7 +193,9 @@ static class Checks
                 gfx.Restore(beforeDraw);
             }
             gfx.TranslateTransform(15,153);
-            WorkingBadge.Draw(gfx,new Size(298,68),"Press Ctrl + Shift + J",1);
+            WorkingBadge.Draw(gfx,new Size(298,68),"Press "+Workspace.PickerShortcut,1);
+            gfx.TranslateTransform(315,0);
+            WorkingBadge.Draw(gfx,new Size(298,68),null,2,"Planning","~2m 12s left");
             sheet.Save(output,System.Drawing.Imaging.ImageFormat.Png);return 0;
         }
         if(args is ["--delivery-check",var speed]&&speed is "human" or "robot")
@@ -446,6 +451,9 @@ static class Checks
         SelectionFindingsChecks.Run();
         TaskCadenceChecks.Run();
         ReadingExtentChecks.Run();
+        ReviewEstimateChecks.Run();
+        TaskForecastChecks.Run();Task.Run(NaturalPaceChecks.Run).GetAwaiter().GetResult();
+        WindowPickChecks.Run();
         EntryReviewChecks.Run();
         ReviewWindowTrial.Rules().GetAwaiter().GetResult();
         EntryScopeStudy.Rules();

@@ -3,6 +3,17 @@ namespace DeskPilot;
 internal sealed partial class Workspace
 {
     nint previousWindow,mouseOrigin,lastActive,foregroundHook;
+    // Reuse a session only for a follow-up from the bar. If the user just
+    // left a different, ineligible window, never redirect to an older one.
+    internal static (WindowContext? Focus,bool Reuse) RequestContext(bool resume,bool automatic,
+        WindowContext? manualSelection,nint previous,Func<nint,WindowContext?> identify){
+        if(resume)return (null,true);
+        if(!automatic)return (manualSelection,false);
+        return previous==0?(null,true):(identify(previous),false);
+    }
+    // An owned dialog (for example Estimate time) is not a new target.
+    bool InternalWindow(nint window)=>window!=0&&(window==Handle||Control.FromHandle(window)?.FindForm() is {} form&&form.Owner==this);
+
     delegate void ForegroundEvent(nint hook,uint kind,nint window,int obj,int child,uint thread,uint time);
     ForegroundEvent? onFocus;
     [DllImport("user32.dll")] static extern nint SetWinEventHook(uint low,uint high,nint module,ForegroundEvent callback,uint pid,uint tid,uint flags);
@@ -16,7 +27,8 @@ internal sealed partial class Workspace
         lastActive=Desktop.Foreground();
         onFocus??=(_,_,hwnd,_,_,_,_)=>{
             if(!IsHandleCreated||IsDisposed||!autoContext.Checked||lastActive==hwnd)return;
-            if(hwnd==Handle&&running==null&&lastActive!=0)previousWindow=lastActive;
+            if(hwnd!=Handle&&InternalWindow(hwnd))return;
+            if(hwnd==Handle&&running==null&&lastActive!=0&&!InternalWindow(lastActive))previousWindow=lastActive;
             if(hwnd!=Handle&&running==null)previousWindow=0;
             lastActive=hwnd;
         };
@@ -28,9 +40,10 @@ internal sealed partial class Workspace
         if(m.Msg==0x21&&autoContext.Checked)mouseOrigin=Desktop.Foreground();
         if(m.Msg!=6)return;
         if(((long)m.WParam&0xffff)!=0){
-            if(running==null&&autoContext.Checked)
-                previousWindow=m.LParam!=0?m.LParam:mouseOrigin!=0&&mouseOrigin!=Handle?mouseOrigin:
-                    lastActive!=Handle?lastActive:previousWindow;
+            if(running==null&&autoContext.Checked){
+                var prior=m.LParam!=0?m.LParam:mouseOrigin!=0&&mouseOrigin!=Handle?mouseOrigin:lastActive;
+                if(prior!=0&&!InternalWindow(prior))previousWindow=prior;
+            }
         }
         mouseOrigin=0;
     }

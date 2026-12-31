@@ -19,6 +19,8 @@ internal sealed record ReadingExtent(ReadingExtent.Position At,double Projected,
             @"^(?:please )?read (?:the |this )?(?:entire|complete|full|whole) (?:article|report|passage|document|paper|text|chapter|essay)|^(?:por favor[ ,]+)?leia (?:todo o|toda a) (?:artigo|relatório|texto|documento|capítulo|matéria)"))&&
         !InputRules.Has(request,@"only|skip|skim|excerpt|except|until|stop at|apenas|somente|exceto|pule|ignore|até|pare ao");
 
+    internal static double Screens(Position from,Position to)=>
+        (to.Pane.Percent-from.Pane.Percent)*(100-to.Pane.ViewSize)/(100*to.Pane.ViewSize);
     internal static bool Continuous(ReadingExtent? prior,Position? current){
         if(current is not {} pos)return false;
         var (owner,window,pane,direction)=pos;
@@ -34,8 +36,7 @@ internal sealed record ReadingExtent(ReadingExtent.Position At,double Projected,
             var previous=prior.At.Pane;
             if(direction!=-1||owner!=prior.At.Owner||window!=prior.At.Window||pane.Id!=previous.Id||
                bounds!=previous.Bounds||pane.ViewSize!=previous.ViewSize||pane.Percent<=previous.Percent)return false;
-            double screens=(pane.Percent-previous.Percent)*(100-pane.ViewSize)/(100*pane.ViewSize);
-            if(screens>1.001)return false;
+            if(Screens(prior.At,pos)>1.001)return false;
         }
         return true;
     }

@@ -137,14 +137,33 @@ internal sealed class SessionBehavior
         !InputRules.Has(goal,@"ticks?|notches?|detents?|exactly \d+|exatamente \d+|\d+ (?:times|vezes|passos|cliques|rolagens|lines|linhas|pages|páginas)");
     internal TaskCadence? Target{get;private set;}
     internal double RoutineScale=>!Careful&&Priority!=WorkPriority.Precise&&Target!=null?Target.RoutineScale:1;
-    internal void Begin(string goal,bool resume,int targetSeconds=0){
+    // Working through material on screen, even when no verb says "read".
+    internal static bool Reads(AttentionTask task,string goal)=>
+        task is AttentionTask.Study or AttentionTask.Compare or AttentionTask.Calculate||task==AttentionTask.Orient&&
+        InputRules.Has(goal,@"\b(review|evaluate|assess|rate|judge|guidelines?|instructions?|articles?|passages?|documents?|reports?|responses?|essays?|chapters?|questions?|revis(?:e|ar)|avali(?:e|ar)|diretrizes|instruções|artigos?|trechos?|documentos?|relatórios?|respostas?|perguntas?)\b");
+    // Needing evidence from a page does not mean reading every word of
+    // every visible pane. Reserve document timing for explicit prose reads.
+    internal static bool DocumentRead(string goal){
+        if(goal.Length is 0 or >4096)return false;
+        if(ReadingExtent.Requested(goal,TaskCadence.ReadLength(goal)))return true;
+        if(InputRules.Has(goal,@"\b(?:only|skip|skim|excerpt|ignore|look up|find|apenas|somente|pule|ignore|localize|encontre)\b"))return false;
+        return TabChecklist.DetailedRead(goal)||InputRules.Has(goal,
+            @"\b(?:read|summarize|summarise)\s+(?:(?:the|this|that|a|another|entire|whole|full|complete|following|attached|current|all|both|these)\s+){0,4}(?:articles?|reports?|passages?|documents?|papers?|texts?|chapters?|essays?|manuals?|stories|story|instructions?|guidelines?)\b"+
+            @"|\b(?:leia|resuma)\s+(?:(?:o|a|os|as|este|esta|esses|estas|todo|toda|um|uma|outro|outra)\s+){0,4}(?:artigos?|relat[oó]rios?|trechos?|documentos?|textos?|cap[ií]tulos?|ensaios?|instruções|diretrizes)\b");
+    }
+    internal void StartPageReview(AttentionTask kind,string goal){
+        Intent=kind;
+        InspectScroll=true;
+        Target??=TaskCadence.AtNaturalPace(clock,kind,goal);
+    }
+    internal void Begin(string goal,bool resume,int targetSeconds=0,bool natural=false){
         Rest();
         if(!resume){
             priorWindow=lastWindow;
             requestId++;
             Intent=Classify(goal);
             Priority=PriorityOf(goal);
-            InspectScroll=ReadingGesture(Intent,goal);
+            InspectScroll=ReadingGesture(natural&&Reads(Intent,goal)?AttentionTask.Study:Intent,goal);
             work.Begin(requestId);
             visits.Begin(requestId);
             failures=unchanged=0;
@@ -153,7 +172,10 @@ internal sealed class SessionBehavior
             scrolls=edits=presses=lastDirection=0;checkingEntry=false;
             ForgetView();
         }else Trouble(RecoveryCause.Interrupted);
-        Target=targetSeconds>0?new(targetSeconds,clock,Intent,resume||!InspectScroll?"":goal):null;
+        // A resumed read keeps what was already read in this same request.
+        if(!(resume&&natural&&Target is {Natural:true}))
+            Target=targetSeconds>0?new(targetSeconds,clock,Intent,resume||!InspectScroll?"":goal)
+                :natural&&DocumentRead(goal)?TaskCadence.AtNaturalPace(clock,Intent,goal):null;
         // Even on resume, a current observation is required.
         scene=null;
     }

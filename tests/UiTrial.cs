@@ -1,7 +1,5 @@
-using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
-using System.IO;
-using System.Runtime.InteropServices;
+using System.Reflection;
 using DeskPilot;
 
 internal static class UiTrial
@@ -12,61 +10,87 @@ internal static class UiTrial
     }
     public static int HiddenSettings(string? preview=null){
         using var view=new Workspace();
-        var button=view.Controls.OfType<FlightButton>().Single(b=>b.Text=="Settings");
-        typeof(Control).GetMethod("OnClick",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!
-            .Invoke(button,[EventArgs.Empty]);
-        var models=view.Controls.OfType<ChoiceStrip>().Single(b=>b.AccessibleName=="Model");
-        var choices=models.Controls.OfType<FlightButton>().ToArray();
-        Check(choices.Length==4&&choices[0].Selected&&choices[0].Text.Contains("Terra")&&choices[1].Text=="Haiku · Med"&&choices[2].Text=="Terra · Low"&&choices[3].Text=="Haiku API","model and effort choices");
-        Check(choices.All(c=>models.ClientRectangle.Contains(c.Bounds)&&c.Width>85),"all model choices fit");
-        var tier=view.Controls.OfType<ChoiceStrip>().Single(c=>c.AccessibleName=="Inference");
-        Check(tier.Enabled&&tier.Top>=models.Bottom&&tier.Controls.Count==2,"two separate Terra inference options");
-        models.SelectedIndex=1;
-        Check(!tier.Enabled,"Fast only applies to Terra Medium");
-        Check(choices[1].Selected&&!choices[0].Selected,"change to Haiku");
-        models.SelectedIndex=0;
-        var vision=view.Controls.OfType<ChoiceStrip>().Single(c=>c.AccessibleName=="Live vision");
-        var modes=vision.Controls.OfType<FlightButton>().ToArray();
-        Check(modes.Length==4&&modes[0].Selected&&modes[3].Text=="Snapshots","optional snapshot mode with Hybrid default");
-        Check(modes.All(c=>vision.ClientRectangle.Contains(c.Bounds)&&c.Width>85),"all capture options fit");
-        var switches=view.Controls.OfType<FlightSwitch>().ToArray();
-        var research=switches.Single(s=>s.Text=="Auto mode");
-        var focus=switches.Single(s=>s.Text=="Auto context");
+        var click=typeof(Control).GetMethod("OnClick",BindingFlags.NonPublic|BindingFlags.Instance)!;
+        void Press(Control button)=>click.Invoke(button,[EventArgs.Empty]);
+        T Named<T>(string name) where T:Control=>view.Controls.OfType<T>().Single(b=>b.AccessibleName==name);
+        T WithText<T>(string text) where T:Control=>view.Controls.OfType<T>().Single(b=>b.Text==text);
+        var settings=WithText<FlightButton>("Settings");
+        Press(settings);
+        var more=WithText<FlightButton>("Advanced");
+        var models=Named<ComboBox>("Model");
+        var picker=Named<ChoiceStrip>("Mode");
+        var buttons=picker.Controls.OfType<FlightButton>().ToArray();
+        var research=WithText<FlightSwitch>("Auto mode");
+        var focus=WithText<FlightSwitch>("Auto context");
+        var slips=WithText<FlightSwitch>("Simulate typos");
+        var manual=WithText<FlightButton>("Select window");
+        var automatic=Named<Label>("Automatic window selection");
+        var tier=Named<ChoiceStrip>("Inference");
+        var vision=Named<ChoiceStrip>("Live vision");
+        var duration=Named<ChoiceStrip>("Task time limit");
+        var estimate=WithText<FlightButton>("Estimate time");
         using var quiet=new Callout();
         quiet.Clear();
         Check(!quiet.IsHandleCreated&&!quiet.Visible&&quiet.Snapshot().cue==null,"normal input creates no overlay handle");
-        Check(switches.Single(s=>s.Text=="Visual guides").Checked,"guidance is available on request");
-        Check(!view.Visible,"settings fixture uses no foreground window");
-        Check(research.Checked&&focus.Checked,"both automation and context default on");
-        var picker=view.Controls.OfType<ComboBox>().Single(c=>c.AccessibleName=="Mode");
-        Check(picker.DropDownStyle==ComboBoxStyle.DropDownList&&picker.Items.Cast<string>().SequenceEqual(["Human","Robot"])&&
-            view.SelectedPace==Pace.Humanized,"Human is the default in a two-mode dropdown");
-        Check(picker.Top>=tier.Bottom&&picker.Bottom<=view.Controls.OfType<ChoiceStrip>().Single(c=>c.AccessibleName=="Live vision").Top,
-            "mode picker fits between inference and vision");
-        void Render(string mode){
+        Check(!view.Visible,"settings fixture starts without a foreground window");
+        var steered=VisionSession.Steer("Book 3 seats.","Make it 5.");
+        Check(steered.StartsWith("Book 3 seats.")&&steered.EndsWith("Make it 5.")&&steered.Contains("takes priority"),"a change typed during a task keeps the original request");
+        view.Tuck(true);
+        Check(view.Tucked&&view.Opacity==0,"the bar gives way to the status badge during a task");
+        view.Tuck(false);
+        Check(!view.Tucked&&view.Opacity==1,"the bar returns after a task");
+        Check(view.Controls.OfType<ComboBox>().Count()==1&&models.DropDownStyle==ComboBoxStyle.DropDownList&&
+            models.Items.Cast<string>().SequenceEqual(["Terra · Medium","Haiku · Medium","Terra · Low","Haiku API"]),"single dropdown contains all four models");
+        Check(buttons.Select(b=>b.Text).SequenceEqual(["Human","Robot"])&&buttons[0].Selected&&
+            view.SelectedPace==Pace.Humanized&&view.AutoEstimate&&slips.Checked&&view.DraftCorrections,"Human defaults to natural timing, live estimates and draft corrections");
+        Check(models.Top>picker.Bottom&&more.Top>models.Bottom&&view.ClientRectangle.Contains(more.Bounds),"main rows fit without overlap");
+        Check(research.Checked&&focus.Checked&&duration.SelectedIndex==3&&vision.SelectedIndex==0,"automation and context on with Hybrid and 60 minute limit");
+        Check(view.Mode==Provider.TerraFast&&tier.Enabled,"Terra Medium defaults to Fast");
+        foreach(var (index,mode) in new[]{(1,Provider.Subscription),(2,Provider.TerraLow),(3,Provider.Api),(0,Provider.TerraFast)}){
+            models.SelectedIndex=index;
+            Check(view.Mode==mode&&tier.Enabled==(index==0),"model mapping and inference availability "+mode);
+        }
+        void Render(string name,bool basic){
             if(preview==null)return;
             view.Opacity=0;
             view.ShowInTaskbar=false;
             view.Show();
             try{
-                picker.DroppedDown=true;
-                Check(picker.DroppedDown&&picker.Items.Count==2,"native popup opens for "+mode);
-                picker.DroppedDown=false;
+                Check(models.Visible==basic&&picker.Visible==basic&&research.Visible!=basic&&tier.Visible!=basic&&
+                    estimate.Visible!=basic&&focus.Visible!=basic&&duration.Visible!=basic&&vision.Visible!=basic,"page visibility "+name);
+                if(basic){
+                    models.DroppedDown=true;
+                    Check(models.DroppedDown&&models.Items.Count==4,"native model dropdown opens");
+                    models.DroppedDown=false;
+                }
                 using var pixels=new Bitmap(view.Width,view.Height);
                 view.DrawToBitmap(pixels,view.ClientRectangle);
-                pixels.Save(preview+"-"+mode+".png",ImageFormat.Png);
+                pixels.Save(preview+"-"+name+".png",ImageFormat.Png);
             }finally{view.Hide();}
         }
-        Render("human");
-        picker.SelectedIndex=1;
-        Render("robot");
-        Check(view.SelectedPace==Pace.Robot&&choices[0].Selected&&research.Checked&&focus.Checked,"Robot keeps model and automation settings");
-        picker.SelectedIndex=0;
-        Check(view.SelectedPace==Pace.Humanized,"Human restores coordinated pacing");
-        Check(view.ClientRectangle.Contains(research.Bounds)&&research.Bottom<focus.Top,"research row fits above context");
-        research.Checked=false;
-        Check(!research.Checked&&focus.Checked,"settings are independent");
-        research.Checked=true;
+        int compact=view.Height;
+        Render("human",true);
+        Press(buttons[1]);
+        Check(buttons[1].Selected&&view.SelectedPace==Pace.Robot&&!view.AutoEstimate&&!view.DraftCorrections&&
+            !slips.Enabled&&research.Checked&&focus.Checked&&view.Mode==Provider.TerraFast,"Robot bypasses forecast and corrections, retains automatic operation");
+        Render("robot",true);
+        Press(buttons[0]);
+        Press(more);
+        Check(more.Text=="Back"&&view.Height>compact&&slips.Enabled&&view.DraftCorrections,"Advanced opens and Human restores its defaults");
+        Check(estimate.Width>100&&estimate.Left>=slips.Right&&view.ClientRectangle.Contains(estimate.Bounds),"local estimate fits next to draft options");
+        Check(vision.Controls.Count==4&&vision.Controls.Cast<Control>().All(c=>vision.ClientRectangle.Contains(c.Bounds)&&c.Width>85),"all capture options fit");
+        Check(view.ClientRectangle.Contains(research.Bounds)&&research.Bottom<focus.Top,"automation fits above context");
+        Check(!manual.Enabled&&automatic.Width>100,"automatic selection hides manual picker");
+        Check(WithText<FlightSwitch>("Visual guides").Checked,"guidance is available on request");
+        Render("advanced",false);
+        focus.Checked=false;
+        Check(manual.Enabled&&manual.Bounds==automatic.Bounds&&view.Controls.OfType<Label>().Any(x=>x.Text.Contains(Workspace.PickerShortcut)),"manual shortcut remains available");
+        research.Checked=false;slips.Checked=false;tier.SelectedIndex=0;
+        Press(more);
+        Press(buttons[1]);Press(buttons[0]);
+        Check(!focus.Checked&&!research.Checked&&!view.DraftCorrections&&view.Mode==Provider.Terra,"explicit user choices survive mode changes");
+        Press(more);Press(settings);Press(settings);
+        Check(more.Text=="Advanced"&&view.Height==compact,"reopening settings always returns to compact page");
         return 0;
     }
 }

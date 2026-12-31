@@ -33,7 +33,7 @@ internal sealed class TaskCadence
         @"^\s*(?:please\s+)?read\s+(?:(?:the|this|a)\s+)?(?:(?:entire|full)\s+)?(?<en>[1-9][0-9]{1,4}|[1-9][0-9]?,[0-9]{3})[- ]word\s+(?:article|report|passage|document|paper|text|chapter|essay)\b"+
         @"|^\s*(?:por favor[ ,]+)?leia\s+(?:(?:o|a|este|esta|esse|essa|todo o|toda a)\s+)?(?:artigo|relatório|relatorio|trecho|documento|texto|capítulo|capitulo|ensaio)\s+de\s+(?<pt>[1-9][0-9]{1,4}|[1-9][0-9]?\.[0-9]{3})\s+palavras\b",
         RegexOptions.IgnoreCase|RegexOptions.CultureInvariant|RegexOptions.NonBacktracking);
-    static int ReadLength(string goal){
+    internal static int ReadLength(string goal){
         if(goal.Length>4096)return 0;
         var match=SourceLength.Match(goal);
         if(!match.Success||InputRules.Has(goal,@"\b(?:only|skip|skim|excerpt|except|apenas|somente|exceto|pule|ignore)\b"))return 0;
@@ -56,18 +56,80 @@ internal sealed class TaskCadence
             _=>0
         };
     }
-    internal TaskCadence(int seconds,Func<long> clock,AttentionTask intent=AttentionTask.Study,string goal=""){
-        SourceWords=intent==AttentionTask.Study?ReadLength(goal):0;
-        fullRead=intent==AttentionTask.Study&&ReadingExtent.Requested(goal,SourceWords);
+    // Natural pace has no target. Each view takes as long as its new text
+    // needs, so the length of the work decides how long the task lasts.
+    internal bool Natural{get;}
+    readonly Random random=new();
+    internal double Owed{get;private set;}
+    internal double ReadingMs{get;private set;}
+    internal int LastWords{get;private set;}
+    internal void Pay(double ms){Owed=Math.Max(0,Owed-ms);ReadingMs+=ms;}
+    double Vary(double spread)=>Math.Exp(spread*(random.NextDouble()+random.NextDouble()+random.NextDouble()-1.5)*2);
+    internal static TaskCadence AtNaturalPace(Func<long> clock,AttentionTask intent,string goal)=>new(1,clock,intent,goal,true);
+    internal ReadingGlide? Glide(int amount)=>Natural&&amount<=-2&&Owed>=1500?new(this,amount,random):null;
+    // What the finished decision needs from the reader. Timing only.
+    internal readonly record struct Outlook(double GlideShare,int ThinkMs);
+    internal Outlook Foresee(string reply,string goal,AttentionTask intent,double modelMs,double viewTicks){
+        if(reply.Length>14000)return default;
+        VisualAction[] batch;
+        try{batch=VisualAction.Parse(reply,true,true,true,false,true);}
+        catch(System.Text.Json.JsonException){return default;}
+        if(batch is [{Op:"scroll",Amount:<=-2 and var amount,ReadAhead:false}])
+            return new(viewTicks>0?Math.Clamp(-amount/viewTicks*.9,.35,.75):.5,0);
+        // Wording an answer takes thought. Copying supplied text does not.
+        if(intent is AttentionTask.Transcribe or AttentionTask.Edit)return default;
+        int words=batch.Where(a=>a.Op=="type"&&!goal.Contains(a.Value!,StringComparison.Ordinal))
+            .Sum(a=>a.Value!.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries).Length);
+        return words<12?default:new(0,(int)Math.Max(0,Math.Clamp(words*450*Vary(.15),2500,30000)-Math.Max(0,modelMs)));
+    }
+    internal static string ReadingNote(Estimate view,double seconds){
+        double current=view.Milliseconds/1000d;
+        double carry=Math.Max(0,seconds-current);
+        return $"Reading / about {view.Words} new words / {current:F1} s this view"+
+            (carry>=.05?$" + {carry:F1} s carried over":"")+(view.Extent==null?"":" / position known");
+    }
+    internal async Task ReadNaturally(Frame frame,int glance,double patience,bool careful,CancellationToken stop,
+        Task<Outlook> decision,ReadingExtent.Position? position=null,Action<Estimate,double>? measured=null,int panelWords=0){
+        long start=Stopwatch.GetTimestamp();
+        LastWords=0;
+        var phrases=await Measure(frame,stop);
+        stop.ThrowIfCancellationRequested();
+        var estimate=Plan(phrases,glance,patience,careful,position:position,panelWords:panelWords);
+        double total=estimate.Milliseconds+Owed;
+        measured?.Invoke(estimate,total/1000);
+        double Elapsed()=>Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        async Task Until(double ms){
+            double left=ms-Elapsed();
+            if(left>0)await Task.Delay((int)left,stop);
+        }
+        var limit=Until(total);
+        await Task.WhenAny(limit,decision);
+        // A failed decision cancels this read, leaving the passage unread.
+        var next=await decision.WaitAsync(stop);
+        double glide=0;
+        if(next.GlideShare>0&&estimate.Words>=40)
+            glide=Math.Max(0,total-Math.Max(total*(1-next.GlideShare),Elapsed()));
+        if(glide>0)await Until(total-glide);else await limit;
+        if(next.ThinkMs>0)await Task.Delay(next.ThinkMs,stop);
+        stop.ThrowIfCancellationRequested();
+        Commit(estimate);
+        LastWords=estimate.Words;
+        Owed=glide;
+        ReadingMs+=total-glide;
+    }
+    internal TaskCadence(int seconds,Func<long> clock,AttentionTask intent=AttentionTask.Study,string goal="",bool natural=false){
+        Natural=natural;
+        SourceWords=intent==AttentionTask.Study||natural?ReadLength(goal):0;
+        fullRead=natural?intent!=AttentionTask.Compare:intent==AttentionTask.Study&&ReadingExtent.Requested(goal,SourceWords);
         options=intent==AttentionTask.Compare?ComparisonSize(goal):0;
         comparing=intent==AttentionTask.Compare;
         if(seconds is <1 or >3600)throw new ArgumentOutOfRangeException(nameof(seconds));
         this.clock=clock;started=clock();target=seconds*1000;
     }
-    int Remaining=>(int)Math.Max(0,target-Math.Max(0,clock()-started));
+    int Remaining=>Natural?int.MaxValue/2:(int)Math.Max(0,target-Math.Max(0,clock()-started));
     // Keep accustomed motor timing for most of the task. Late in a task,
     // speed up only routine movements, by at most seven percent.
-    internal double RoutineScale=>1-.07*Math.Clamp(1-Remaining/(target*.2),0,1);
+    internal double RoutineScale=>Natural?1:1-.07*Math.Clamp(1-Remaining/(target*.2),0,1);
     internal int NewWords{get;private set;}
     internal int Fallbacks{get;private set;}
     internal int ReadViews{get;private set;}
@@ -77,7 +139,7 @@ internal sealed class TaskCadence
     [DllImport("DeskCapture.dll",ExactSpelling=true)]
     static extern int CountProsePhrases(nint pixels,int width,int height,ulong salt,[Out]Phrase[] phrases,int capacity);
     static readonly SemaphoreSlim single=new(1);
-    Phrase[]? Recognize(Frame frame){
+    static Phrase[]? Recognize(Frame frame,ulong salt){
         using var stream=new MemoryStream(frame.Jpeg);
         using var image=new Bitmap(stream);
         if(image.Width>4096||image.Height>4096)return null;
@@ -89,11 +151,12 @@ internal sealed class TaskCadence
             return n>=0&&n<=phrases.Length?phrases[..n]:null;
         }finally{image.UnlockBits(data);}
     }
-    internal async Task<Phrase[]?> Measure(Frame frame,CancellationToken stop){
+    internal Task<Phrase[]?> Measure(Frame frame,CancellationToken stop)=>Measure(frame,salt,stop);
+    internal static async Task<Phrase[]?> Measure(Frame frame,ulong salt,CancellationToken stop){
         stop.ThrowIfCancellationRequested();
         if(!single.Wait(0))return null;
         var pending=Task.Run(()=>{
-            try{return Recognize(frame);}
+            try{return Recognize(frame,salt);}
             catch(Exception){return null;}
             finally{single.Release();}
         });
@@ -106,13 +169,13 @@ internal sealed class TaskCadence
         internal ReadingExtent? Extent{get;init;}
         internal bool Calibrated{get;init;}
     }
-    internal Estimate Plan(Phrase[]? phrases,int glance,double patience,bool careful,int? atStart=null,ReadingExtent.Position? position=null){
-        if(phrases==null){Fallbacks++;return new(glance,0,null);}
+    // Both manual and automatic review count the union of unseen phrase spans.
+    internal static (int Words,Dictionary<ulong,int>? Counts) Unseen(Phrase[] phrases,Dictionary<ulong,int> seen){
         var counts=new Dictionary<ulong,int>();
         int end=0,covered=0,lastMatch=0;
         foreach(var phrase in phrases){
             if(phrase.Words is <5 or >80)continue;
-            if(phrase.Overlap<0||phrase.Overlap>Math.Min(end,phrase.Words-1))return new(glance,0,null);
+            if(phrase.Overlap<0||phrase.Overlap>Math.Min(end,phrase.Words-1))return (0,null);
             int start=end-phrase.Overlap;
             end=start+phrase.Words;
             int n=counts[phrase.Id]=counts.GetValueOrDefault(phrase.Id)+1;
@@ -121,13 +184,38 @@ internal sealed class TaskCadence
             lastMatch=end;
         }
         int words=end-covered;
-        if(words<15)return new(glance,0,null);
+        if(words<15)return (0,null);
+        return (words,counts);
+    }
+    internal static void Remember(Dictionary<ulong,int> seen,Dictionary<ulong,int> counts){
+        if(seen.Count+counts.Count>32768)seen.Clear();
+        foreach(var pair in counts)seen[pair.Key]=Math.Max(pair.Value,seen.GetValueOrDefault(pair.Key));
+    }
+    internal Estimate Plan(Phrase[]? phrases,int glance,double patience,bool careful,int? atStart=null,ReadingExtent.Position? position=null,int panelWords=0){
+        if(phrases==null){Fallbacks++;phrases=[];}
+        var (words,counts)=Unseen(phrases,seen);
+        // Short changes can carry the entire fact. Use the larger observation
+        // because OCR and the visible panel overlap. Never sum the two.
+        if(panelWords>0){
+            words=Math.Max(words,Math.Min(panelWords,600));
+            counts??=[];
+        }
+        if(counts==null)return new(glance,0,null);
+        // Repeated wording in a newly shown part still has to be read. When
+        // the pane confirms forward travel, count that share of the view.
+        if(Natural&&position is {Direction:-1} moved&&extent!=null&&ReadingExtent.Continuous(extent,moved)){
+            int visible=0;
+            foreach(var phrase in phrases)if(phrase.Words is >=5 and <=80)visible+=phrase.Words-phrase.Overlap;
+            words=Math.Max(words,(int)Math.Round(visible*Math.Min(1,ReadingExtent.Screens(extent.At,moved))));
+        }
         // 238 wpm is an English nonfiction reference. Use only plausible
         // rates, even when the target is implausible for the visible text.
         double rate=careful?195:238+(0.5-patience)*26;
         // A comparison requires pairing each item with its values. Keep the
         // same effort factor as visual scans, applied only to new material.
         if(comparing)rate=Math.Max(175,rate/SessionBehavior.ComparisonFactor);
+        // Attention drifts between passages. Keep the average rate.
+        if(Natural)rate=Math.Clamp(rate*Vary(.06),170,290);
         double nominal=words*60000d/rate;
         double available=Math.Max(0,(atStart??Remaining)-1300);
         // Spread a feasible target over the unread share, recalculating
@@ -139,24 +227,23 @@ internal sealed class TaskCadence
             ReadingExtent.Advance(extent,pos,NewWords,words):null;
         int? corrected=careful?null:measured?.Adjusted(extent,SourceWords);
         int left=(corrected??SourceWords)-NewWords;
-        if(left>=15&&Fallbacks==0&&words<=left*1.10){
+        if(!Natural&&left>=15&&Fallbacks==0&&words<=left*1.10){
             double share=Math.Max(0,(atStart??Remaining)-2000)*Math.Min(1d,(double)words/left);
             double fastest=careful?nominal:words*60000d/300;
             nominal=Math.Clamp(share,fastest,words*60000d/195);
         }
         // Extra time is headroom. A tighter target must never slow a read.
         double duration=Math.Min(nominal,Math.Max(available,words*60000d/(careful?220:300)));
-        return new(Math.Max(glance,(int)Math.Min(90000,Math.Round(duration))),words,counts,(int)Math.Round(nominal)){Extent=measured,Calibrated=corrected.HasValue};
+        return new(Math.Max(glance,(int)Math.Min(Natural?240000:90000,Math.Round(duration))),words,counts,(int)Math.Round(nominal)){Extent=measured,Calibrated=corrected.HasValue};
     }
     void Commit(Estimate estimate){
         extent=estimate.Extent;
         if(estimate.Calibrated)CalibratedViews++;
         if(estimate.Counts==null)return;
-        if(seen.Count+estimate.Counts.Count>32768)seen.Clear();
-        foreach(var pair in estimate.Counts)seen[pair.Key]=Math.Max(pair.Value,seen.GetValueOrDefault(pair.Key));
+        Remember(seen,estimate.Counts);
         ReadViews++;NewWords+=estimate.Words;
     }
-    internal void Forget(){seen.Clear();extent=null;}
+    internal void Forget(){seen.Clear();extent=null;Owed=0;}
     internal int Duration(Phrase[]? phrases,int glance,double patience,bool careful,ReadingExtent.Position? position=null){
         var estimate=Plan(phrases,glance,patience,careful,position:position);
         Commit(estimate);

@@ -16,13 +16,13 @@ internal sealed class WorkingBadge:GlassLayer
     internal static int Dots(long ms)=>1+(int)(ms/400%3);
     internal static string Caption(long ms)=>"Working"+new string('.',Dots(ms));
 
-    internal void UpdateView(Rectangle work,int dpi,long ms,string? waiting=null,string activity="Working"){
+    internal void UpdateView(Rectangle work,int dpi,long ms,string? waiting=null,string activity="Working",string? estimate=null){
         int D(int n)=>(int)Math.Round(n*dpi/96d);
-        var next=Workspace.DockBounds(work,new Size(D(waiting==null?194:238),D(54)),D(12));
-        string label=waiting??activity+Dots(ms);
+        var next=Workspace.DockBounds(work,new Size(D(waiting==null&&estimate==null?194:238),D(54)),D(12));
+        string label=waiting??activity+Dots(ms)+estimate;
         if(label==last&&next==bounds)return;
         bool show=!Showing||bounds!=next;
-        Present(next,g=>Draw(g,next.Size,waiting,Dots(ms),activity));
+        Present(next,g=>Draw(g,next.Size,waiting,Dots(ms),activity,estimate));
         // Explicit SWP_NOACTIVATE even on the first display of a new handle.
         if(show&&!SetWindowPos(Handle,-1,0,0,0,0,KeepBounds|NoActivate|ShowLayer))
             throw new InvalidOperationException("Cannot display the working indicator.");
@@ -32,9 +32,9 @@ internal sealed class WorkingBadge:GlassLayer
         if(Showing&&IsHandleCreated)SetWindowPos(Handle,0,0,0,0,0,KeepBounds|NoActivate|HideLayer|4);
         last=null;
     }
-    internal static void Draw(Graphics g,Size size,string? waiting,int dots,string activity="Working"){
+    internal static void Draw(Graphics g,Size size,string? waiting,int dots,string activity="Working",string? estimate=null){
         var state=g.Save();
-        float width=waiting==null?194:238;
+        float width=waiting==null&&estimate==null?194:238;
         g.ScaleTransform(size.Width/width,size.Height/54f);
         g.SmoothingMode=SmoothingMode.AntiAlias;
         g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
@@ -50,17 +50,17 @@ internal sealed class WorkingBadge:GlassLayer
         using var name=new Font("Segoe UI",9,FontStyle.Bold,GraphicsUnit.Pixel);
         using var nameInk=new SolidBrush(Color.FromArgb(215,207,249));
         using var center=new StringFormat{LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap};
-        g.DrawString("DESKPILOT ROBOT",name,nameInk,new RectangleF(46,8,width-58,14),center);
-        g.DrawString(waiting??activity,face,ink,new RectangleF(46,19,width-58,21),center);
+        g.DrawString(estimate==null?"DESKPILOT ROBOT":"DESKPILOT   /   "+estimate,name,nameInk,new RectangleF(46,8,width-58,14),center);
+        g.DrawString(waiting??activity,face,ink,new RectangleF(46,19,width-(estimate!=null?121:58),21),center);
         if(waiting==null){
-            for(int i=0;i<dots;i++)g.FillEllipse(lilac,119+5*i,32,2.6f,2.6f);
+            for(int i=0;i<dots;i++)g.FillEllipse(lilac,width-75+5*i,32,2.6f,2.6f);
             using var small=new Font("Segoe UI",11,FontStyle.Regular,GraphicsUnit.Pixel);
             using var soft=new SolidBrush(Color.FromArgb(221,219,244));
             using var rim=new Pen(Color.FromArgb(93,Flight.Soft));
-            using var key=Flight.Round(new(139,15,33,20),6);
+            using var key=Flight.Round(new(width-55,15,33,20),6);
             g.DrawPath(rim,key);
             center.Alignment=StringAlignment.Center;
-            g.DrawString("Esc",small,soft,new RectangleF(139,14,33,21),center);
+            g.DrawString("Esc",small,soft,new RectangleF(width-55,14,33,21),center);
         }
         g.Restore(state);
     }

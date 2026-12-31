@@ -8,6 +8,9 @@ internal sealed partial class Desktop
     internal bool RobotReading{get;init;}
     internal int WheelSent{get;private set;}
     internal string? WheelStop{get;private set;}
+    internal int UnconfirmedScrolls{get;private set;}
+    internal const string NoPaneMovement="No pane movement confirmed. Inspect before scrolling further.";
+    internal double GlideSeconds{get;private set;}
     internal readonly record struct Pane(string Id,System.Windows.Rect Bounds,double Percent)
     {
         // Percentage of the entire document that fits in the viewport.
@@ -61,7 +64,7 @@ internal sealed partial class Desktop
                 return "The document extent changed. Check the new content.";
             if(progress==0){
                 next=sent+1;
-                return (sent>=4||sent>=2&&start)?"No pane movement confirmed. Inspect before scrolling further.":null;
+                return (sent>=4||sent>=2&&start)?NoPaneMovement:null;
             }
             double extent=origin.ViewSize;
             if(extent is not (>0 and <100)||at.ViewSize is not (>0 and <100)){
@@ -95,14 +98,19 @@ internal sealed partial class Desktop
         try{
             var at=new System.Windows.Point(point.X,point.Y);
             var node=AutomationElement.FromPoint(at);
-            for(int i=0;i<9&&node!=null;i++){
+            // Chromium exposes overflow containers in raw UIA but often
+            // omits them from the control view. Follow just one ancestor
+            // chain so a moving inner pane is not mistaken for a fixed page.
+            bool chromium=node?.Current.FrameworkId=="Chrome";
+            var walker=chromium?TreeWalker.RawViewWalker:TreeWalker.ControlViewWalker;
+            for(int i=0;i<(chromium?20:9)&&node!=null;i++){
                 var info=node.Current;
                 if(info.IsPassword||info.ControlType==ControlType.Window)return null;
                 if(strict&&(!info.IsEnabled||info.IsOffscreen||info.ControlType==ControlType.Edit||
                    info.ControlType==ControlType.ComboBox||info.ControlType==ControlType.Slider||
                    info.ControlType==ControlType.Spinner||info.ControlType==ControlType.List))return null;
                 if(info.BoundingRectangle.Contains(at)&&VerticalPane(node,info.BoundingRectangle) is {} pane)return pane;
-                node=TreeWalker.ControlViewWalker.GetParent(node);
+                node=walker.GetParent(node);
             }
         }catch(Exception e)when(e is InvalidOperationException or COMException or ElementNotAvailableException){}
         return null;
@@ -155,7 +163,7 @@ internal sealed partial class Desktop
         finally{Check(ctx,p);}
     }
     async Task Wheel(WindowContext ctx,Point p,int amount,ScanPair? scan,Frame reference,WheelTrail? trail){
-        WheelSent=0;WheelStop=null;
+        WheelSent=0;WheelStop=null;GlideSeconds=0;
         bool inspect=human?.Behavior?.InspectScroll==true||pace==Pace.Robot&&RobotReading;
         var probe=inspect?ReadPaneWithin(ctx,p):null;
         if(human!=null)await Task.Delay(human.BeforeScroll(),stop);
@@ -193,6 +201,7 @@ internal sealed partial class Desktop
                     ()=>ReadPaneWithin(ctx,p,true),Ready,stop);
             }finally{Metrics.Record("scroll-midpoint",start);}
         }
+        var glide=scan==null&&!single?human?.Behavior?.Target?.Glide(amount):null;
         WheelStop=await DeliverWheel(human,amount,pane,pane==null?1:GetDpiForWindow(ctx.Window)/96d,
             ()=>ReadPaneWithin(ctx,p,scan is {FirstTicks:>0}),delta=>{
                 Check(ctx,p);
@@ -200,7 +209,9 @@ internal sealed partial class Desktop
                     throw new Reobserve("Reading interrupted. Check the current view.");
                 Send(new Input{MouseFlags=0x800,Wheel=delta*120});
                 WheelSent+=delta;
-            },ms=>Task.Delay(ms,stop),stop,scan==null?null:Observe,visual);
+            },ms=>Task.Delay(ms,stop),stop,scan==null?null:Observe,visual,glide);
+        if(WheelStop==NoPaneMovement)UnconfirmedScrolls++;
+        GlideSeconds=(glide?.SpentMs??0)/1000;
         trail?.Finish(WheelSent);
         if(single)WheelStop??="No reliable scroll extent. Inspect the current view.";
     }
@@ -209,17 +220,31 @@ internal sealed partial class Desktop
     // for reading, with pane or image feedback before continuing.
     internal static async Task<string?> DeliverWheel(HumanInput? human,int amount,Pane? pane,double scale,
         Func<Task<Pane?>> sample,Action<int> send,Func<int,Task> pause,CancellationToken stop,
-        Func<Pane,int,Task<bool>>? observe=null,WheelView? visual=null){
+        Func<Pane,int,Task<bool>>? observe=null,WheelView? visual=null,ReadingGlide? glide=null){
         stop.ThrowIfCancellationRequested();
         if(human==null&&pane==null&&visual==null){send(amount);return null;}
         var direction=Math.Sign(amount);
         if(pane?.AtEdge(direction)==true)
             return "Already at this edge. Check the active pane before scrolling again.";
         var reading=pane is {} first?new ReadingStroke(first,direction,scale):null;
-        var ticks=human?.Scroll(amount)??Enumerable.Repeat(new WheelTick(direction,0,false),Math.Abs(amount));
+        var ticks=glide?.Ticks??human?.Scroll(amount)??Enumerable.Repeat(new WheelTick(direction,0,false),Math.Abs(amount));
         int sent=0,firstPart=0;
         foreach(var tick in ticks){
             int delay=tick.Pause;
+            if(glide!=null&&sent!=0&&tick.Starts&&glide.Next() is >0 and var dwell){
+                // Read before the movement checks, so that they stay fresh.
+                if(glide.LooksBack(dwell)){
+                    int back=Math.Min(3000,dwell/3);
+                    await pause(dwell-back-350);
+                    stop.ThrowIfCancellationRequested();
+                    send(-direction);
+                    try{await pause(back);}
+                    finally{if(!stop.IsCancellationRequested)send(direction);}
+                    await pause(350);
+                }else await pause(dwell);
+                stop.ThrowIfCancellationRequested();
+                glide.Spent(dwell);
+            }
             if(sent!=0&&visual!=null){
                 var start=InteractionTiming.Now;
                 if(await visual.Inspect(direction,stop) is {} halt)return halt;
@@ -233,10 +258,14 @@ internal sealed partial class Desktop
                 var current=await sample();
                 stop.ThrowIfCancellationRequested();
                 for(int retry=0;retry<2&&reading.Pending(current);retry++){
+                    // UIA can return the same cached position repeatedly in a
+                    // single browser frame. Poll again after a frame boundary.
+                    // The guard in sample checks focus and pointer again.
+                    await Task.Delay(retry==0?16:40,stop);
                     current=await sample();
                     stop.ThrowIfCancellationRequested();
                 }
-                if(reading.Pending(current))return "No pane movement confirmed. Inspect before scrolling further.";
+                if(reading.Pending(current))return NoPaneMovement;
                 if(reading.Inspect(current,sent-firstPart,tick.Starts) is {} reason){
                     if(firstPart!=0||!reading.CanPair||observe==null||current is not {} at||
                        !await observe(at,sent))return reason;

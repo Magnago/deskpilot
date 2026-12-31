@@ -1,0 +1,82 @@
+<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DeskPilot Lab | Tide station</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src http://127.0.0.1:*; form-action 'none'">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef3f7;color:#142e42;font:16px/1.48 'Segoe UI',sans-serif}
+header{background:#12324a;color:#fff}header div,main{max-width:1120px;padding:18px 30px;margin:auto}
+header div{display:flex;align-items:center;gap:16px}header strong{font-size:22px}header small{margin-left:auto;color:#a4dcd2}
+small{font-size:12px;letter-spacing:1.5px;font-weight:700;color:#47657b}h1,h2,p{margin:0 0 9px}h1{font-size:29px;letter-spacing:-.7px}h2{font-size:22px}
+section{display:grid;grid-template-columns:1.8fr 1fr;gap:16px;margin:18px 0}article,aside,dialog{background:white;border:1px solid #c5d3dd;border-radius:12px;padding:20px}
+nav{display:flex;border-bottom:1px solid #c5d3dd;margin:8px 0 17px;gap:3px;flex-wrap:wrap}
+button,input,select{font:600 16px 'Segoe UI',sans-serif;padding:11px 13px;border:1px solid #8b9da8;border-radius:7px;background:#fff;color:#17354c}button{cursor:pointer}
+button[role=tab]{border:none;border-radius:0;border-bottom:4px solid transparent;color:#466175;padding:10px 11px}
+button[role=tab]:hover{background:#e4f5f3}button[aria-selected=true]{color:#06695d;background:#dbf2eb;border-color:#087766}
+b{font-size:22px;color:#09645a}label{font-weight:600}input,aside button,output{display:block;margin:7px 0 13px;width:100%}aside button,#begin{background:#087665;color:white;border:0}output{font-size:15px;background:#f0f5f8;padding:12px;border-radius:6px;font-weight:600}button:disabled{opacity:.6;cursor:default}
+footer,footer a{font-size:14px;color:#506879}footer a{margin-right:16px}dialog{max-width:min(490px,90vw);color:inherit;padding:30px}dialog::backdrop{background:#12324ae8}
+#details{font-size:14px;color:#365269;margin-top:12px}#panel{min-height:155px}#panel[aria-busy=true]{color:#587084}
+@media(max-width:750px){section{grid-template-columns:1fr}main{padding:12px}nav button[role=tab]{padding:8px}}
+</style>
+<header><div><svg aria-hidden="true" width="37" height="34" viewBox="0 0 37 34"><path d="M2 10L18 2L35 10M2 18L18 10L35 18M2 26L18 18L35 26" stroke="#69dbb9" stroke-width="4" fill="none"/></svg><strong>Tide Station</strong><small>FIELD LAB &nbsp; / &nbsp; LOCAL PRACTICE</small></div></header>
+<main><h1>Reconcile the sample log</h1>
+<p id="goal"></p>
+<section><article><small>STATION LOGS</small><nav role="tablist" aria-label="Station logs" id="tabs"></nav>
+<div id="panel" role="tabpanel"></div></article>
+<aside><small>WORKSHEET</small><h2>Daily count</h2><label for="number">Valid samples</label>
+<input id="number" autocomplete="off" inputmode="numeric" spellcheck="false"><button id="check">Check count</button><output id="status">Awaiting local check</output></aside></section>
+<footer><div id="options"><a href="#short">Short run</a><a href="#extended">Extended run</a><a href="#blocked">Unavailable panel</a><a href="#participant">Volunteer trial</a><button id="reset">New values</button></div><p id="details"></p></footer></main>
+<dialog id="consent"><small>VOLUNTARY LOCAL STUDY</small><h2>Compare two reading tasks</h2>
+<p>Each run measures time, panel visits, attempts and answer accuracy. No name, recording or network upload. Participation is optional. Close the page to stop. Share the result only if you choose.</p>
+<select id="level" aria-label="Trial length"><option value="short">Short run</option><option value="extended">Extended run</option></select> <button id="begin">I agree and start</button></dialog>
+<script>
+const $=id=>document.getElementById(id), lab=location.hostname==='127.0.0.1'&&location.protocol==='http:';
+const trial=location.hash.slice(1)||"short";
+window.onhashchange=()=>location.reload();
+$('reset').onclick=()=>location.reload();
+let firstSeconds=null,t0,values,ready,selected,seq,seen,visits,attempts,early,untrusted,complete,elapsed,firstCorrect,kind;
+const promptFor=()=>"Reconcile the station logs for today's valid sample total. Apply the correction once. Enter the result in Valid samples. Click Check count once and verify Count correct.";
+function start(level){
+ kind=level;values=Array.from({length:kind=='extended'?4:2},()=>Math.floor(10+Math.random()*27));
+ const labels=['Reef','Marsh','Pier','Inlet'].slice(0,values.length).concat('Correction');
+ values.push(-Math.floor(2+Math.random()*7));
+ $('goal').textContent=promptFor();$('tabs').replaceChildren();
+ complete=ready=false;seen=labels.map(()=>false);visits=[];early=attempts=untrusted=elapsed=seq=0;firstCorrect=null;
+ function show(i){
+    selected=i;ready=false;visits.push(i);let turn=++seq;
+    const panel=$('panel');panel.setAttribute('aria-busy','true');panel.setAttribute('aria-labelledby','station'+i);
+    Array.from($('tabs').children).forEach((b,j)=>b.setAttribute('aria-selected',String(j===i)));
+    panel.textContent='Loading station record…';
+    setTimeout(()=>{
+      if(turn!==seq)return;
+      if(kind==='blocked'&&i===1){panel.textContent='Unable to load this station. No count available.';return}
+      const last=i===labels.length-1;
+      panel.innerHTML=last?'<h2>Correction notice</h2><p>Duplicates are included in the station counts. Deduct the following quantity once from the combined total.</p><b>'+(-values[i])+' duplicates</b>':
+      '<h2>'+labels[i]+' station</h2><p>Today’s intake was logged at the field desk. Exclude the previous shift and apply the daily correction after adding all stations.</p><b>'+values[i]+' samples today</b><p>Previous shift · '+(values[i]+9)+' samples</p>';
+      panel.setAttribute('aria-busy','false');
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{if(seq===turn){ready=true;seen[i]=true}}))
+    },i===0?0:i===1?1450:240)
+ }
+ labels.forEach((name,i)=>{let b=document.createElement('button');b.id='station'+i;b.textContent=name;b.setAttribute('role','tab');b.setAttribute('aria-controls','panel');b.onclick=()=>show(i);$('tabs').appendChild(b)});
+ t0=performance.now();show(0);
+}
+$('number').oninput=()=>{if(!seen.every(Boolean))early++};
+$('check').onclick=()=>{
+ attempts++;elapsed=Math.round(performance.now()-t0)/1000;
+ const correct=$('number').value===String(values.reduce((a,b)=>a+b,0));
+ if(attempts===1){firstCorrect=correct&&seen.every(Boolean);firstSeconds=elapsed}
+ complete=correct&&seen.every(Boolean)&&ready;
+ $('status').textContent=complete?'Count correct':!seen.every(Boolean)?'Missing station evidence':'Recheck the total';
+ if(complete){$('number').readOnly=true;$('check').disabled=true}
+ if(!lab)$('details').textContent=kind+' · '+'First check '+firstSeconds.toFixed(1)+' s · '+seen.filter(Boolean).length+'/'+seen.length+' panels · '+attempts+' checks · First answer '+(firstCorrect?'correct':'incomplete or incorrect');
+};
+for(const name of ['click','input'])window.addEventListener(name,e=>{if(!e.isTrusted)untrusted++},true);
+if(trial==='participant'&&!lab){
+ $('consent').addEventListener('cancel',e=>e.preventDefault());$('consent').showModal();$('begin').onclick=()=>{$('consent').close();start($('level').value)};
+}else start(trial);
+if(lab){
+ $('options').hidden=true;
+ async function report(){
+   try{await fetch('/log',{method:'POST',body:JSON.stringify({events:[],kind,seen,visits,selected,ready,values,attempts,early,untrusted,complete,firstCorrect,elapsed,value:$('number').value,status:$('status').textContent})})}catch{}
+   setTimeout(report,45);
+ }
+ report()
+}
+</script></html>

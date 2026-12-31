@@ -1,16 +1,31 @@
+# Build output
+bin/
+obj/
 dist/
-src/bin/
-src/obj/
-tests/bin/
-tests/obj/
-captures/
-node_modules/
-lab/bin/
-lab/obj/
-native/obj/
+/lab-build/
+*.user
+.vs/
+__pycache__/
+*.pyc
 
-# Local article benchmark cache (download separately)
-lab/pages75/
-lab/*75.tar.gz
-lab/t75-*.log
-lab/check75.txt
+# Benchmark output
+benchmark/results/
+
+# Local only: packaged builds, old experiments, recordings and private notes
+/release/
+/lab/
+/captures/
+/notes/
+/DeskPilot/
+/DesktopApp/
+/Waypoint/
+/*.zip
+/*.png
+node_modules/
+
+# Secrets
+.env
+.env.*
+*.pem
+*.pfx
+*.key

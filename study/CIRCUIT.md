@@ -29,7 +29,7 @@ The work order changes destinations, values, ordering, tag positions, names and 
 From the source root run the following in PowerShell 7. The build script checks a clean extraction. Use a fresh output path for each build.
 
 ```powershell
-./Build-Humanized.ps1 -OutputDirectory ./lab-build
+./build.ps1 -OutputDirectory ./lab-build
 $tests = './lab-build/extracted/tests/bin/Release/net10.0-windows/DeskPilot.Tests.exe'
 & $tests --browser-check lap --record humanized-lap.json
 & $tests --browser-check balanced-lap --record balanced-lap.json

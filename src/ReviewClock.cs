@@ -31,7 +31,7 @@ internal static class ReviewClock
 
     // JPEG chroma subsampling can change nearby blocks. Bound the entire
     // difference, including those pixels. Never classify by percentage.
-    static Rectangle Difference(Bitmap a,Bitmap b,out Rectangle ink){
+    internal static Rectangle Difference(Bitmap a,Bitmap b,out Rectangle ink){
         ink=Rectangle.Empty;
         var all=new Rectangle(Point.Empty,a.Size);
         var x=a.LockBits(all,ImageLockMode.ReadOnly,PixelFormat.Format24bppRgb);

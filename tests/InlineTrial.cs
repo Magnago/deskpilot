@@ -11,6 +11,25 @@ internal static class InlineTrial
         new Desktop.Field(true,false,true,false,1,new(0,0,640,42),id,false,PlainEdit:!rich){WritableDocument=rich};
 
     internal static void Rules(){
+        var bounds=new System.Drawing.Rectangle(0,0,200,80);
+        var changes=new System.Drawing.Rectangle(10,10,24,40);
+        var caret=new System.Drawing.Rectangle(19,15,2,24);
+        Checks.Check(ResultReview.CaretShape(changes,caret,bounds),"bounded caret can request another view");
+        Checks.Check(!ResultReview.CaretShape(changes,caret with{Width=10},bounds)&&
+            !ResultReview.CaretShape(changes,caret,bounds with{X=100})&&
+            !ResultReview.CaretShape(changes with{Width=85},caret,bounds),"reject text and changes outside the field");
+        const string marker="\ufffc";
+        Checks.Check(Desktop.EmptyBrowserMarker("",marker,"","Chrome"),"empty Chromium object marker");
+        foreach(var (actual,projection,selection,framework) in new[]{
+            (" ",marker,"","Chrome"),("x",marker,"","Chrome"),("",marker+"x","","Chrome"),
+            ("",marker,marker,"Chrome"),("",marker,"","Win32"),("",marker+marker,"","Chrome")})
+            Checks.Check(!Desktop.EmptyBrowserMarker(actual,projection,selection,framework),"reject ambiguous marker");
+        Checks.Check(Desktop.EmptyBrowserHint("","Search","","Chrome","Search","")&&Desktop.EmptyBrowserHint("","Find","","Chrome","Box","Find"),"declared hint in an empty field");
+        Checks.Check(Desktop.EmptyBrowserHint("","F","","Chrome","Find",null),"clipped hint in an empty field");
+        foreach(var (actual,projection,selection,framework) in new[]{
+            ("x","Search","","Chrome"),(" ","Search","","Chrome"),("","Search x","","Chrome"),("","","","Chrome"),
+            ("","Search","Search","Chrome"),("","Search","","Win32")})
+            Checks.Check(!Desktop.EmptyBrowserHint(actual,projection,selection,framework,"Search",""),"reject content that is not the declared hint");
         var gate=new EntryScope.ReceiptGuard();
         Checks.Check(gate.BeforeAnswer(false,false)!=null,"prompt for an omitted type only before dispatch");
         foreach(var pair in new[]{(gate,false),(new EntryScope.ReceiptGuard(),true)}){

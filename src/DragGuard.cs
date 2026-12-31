@@ -20,6 +20,9 @@ internal sealed partial class Desktop
     }
 
     internal readonly record struct GripState(nint Active,nint Capture,nint Root,nint Sizing);
+    static bool DragHelper(nint window,GripState state)=>
+        state.Root==state.Capture&&ClassOf(state.Capture)=="CLIPBRDWNDCLASS"&&
+        GetWindowThreadProcessId(state.Capture,out uint helper)==GetWindowThreadProcessId(window,out uint owner)&&helper==owner;
     static GripState DragInfo(){
         var info=new GuiInfo{Size=Marshal.SizeOf<GuiInfo>()};
         if(!GetGUIThreadInfo(0,ref info))throw new Reobserve("Cannot verify drag owner.");
@@ -29,13 +32,29 @@ internal sealed partial class Desktop
 
     // A window can have several child controls. A different child taking
     // capture does not inherit the right to receive our movement or Escape.
-    internal sealed class Grip(nint window,Func<GripState> read,CancellationToken token)
+    internal sealed class Grip(nint window,Func<GripState> read,CancellationToken token,Func<GripState,bool>? carries=null)
     {
         GripState? held;
         internal bool Resizing=>held?.Sizing==window;
+        internal bool Carried{get;private set;}
+        // A browser hands an ordinary page drag to the Windows drag helper on
+        // the same thread. Accept that one step, once, and nothing after it.
+        GripState Observe(){
+            var state=read();
+            if(carries==null||Carried||held is not {Capture:not 0,Sizing:0} before||state==before)return state;
+            for(int i=0;i<40&&state.Active==window&&state.Capture==0&&state.Sizing==0;i++){
+                Thread.Sleep(1);
+                token.ThrowIfCancellationRequested();
+                state=read();
+            }
+            if(state.Active==window&&state.Capture!=0&&state.Sizing==0&&state!=before&&carries(state)){
+                held=state;Carried=true;
+            }
+            return state;
+        }
         internal void Guard(){
             token.ThrowIfCancellationRequested();
-            if(held==null||read()!=held){
+            if(held==null||Observe()!=held){
                 // Never send Escape after a transfer, even if capture bounces back.
                 held=null;
                 throw new Handoff("Drag capture changed. Check the source and destination before continuing.");
@@ -136,7 +155,7 @@ internal sealed partial class Desktop
     async Task Drag(WindowContext ctx,Frame reference,Point from,Point end,Field? source,Field? planned,Func<Task> confirm){
         var h=ctx.Window;
         if(!Hits(h,end))throw new Reobserve("Drag end outside window.");
-        var destination=await Target(ctx,end);
+        var destination=await SettledTarget(ctx,end);
         if(human==null&&pace!=Pace.Robot){
             Guard(h);CheckPointer(from);
             Send(new Input{MouseFlags=2});
@@ -156,7 +175,8 @@ internal sealed partial class Desktop
             Guard(h,true);CheckPointer(last);
             return DragInfo();
         }
-        var grip=new Grip(h,Read,stop);
+        bool web=pace==Pace.Robot&&Web(ctx);
+        var grip=new Grip(h,Read,stop,web?state=>DragHelper(h,state):null);
         void Cancel(){
             stop.ThrowIfCancellationRequested();
             if(!ctx.Valid||Cursor.Position!=last)
@@ -167,6 +187,16 @@ internal sealed partial class Desktop
             finally{escape.KeyFlags=2;Send(escape);}
         }
         async Task Verify(){
+            if(web){
+                // The page needs a moment to start the drag and see it arrive.
+                long until=Environment.TickCount64+(last==end?110:180);
+                do{grip.Guard();await Task.Delay(5,stop);}while(Environment.TickCount64<until&&(last==end||!grip.Carried));
+                if(last==end&&grip.Carried){
+                    var near=new Point(end.X+(end.X>from.X?-2:2),end.Y);
+                    await Travel(near);await Travel(end);
+                    await Task.Delay(40,stop);
+                }
+            }
             grip.Guard();
             if(!ctx.Alive||!Hits(h,end))throw new Reobserve("Drag destination covered.");
             if(grip.Resizing){
@@ -178,7 +208,21 @@ internal sealed partial class Desktop
                 return;
             }
             if(Frame.Rect(h)!=bounds)throw new Reobserve("Window moved during drag.");
-            var actual=await Target(ctx,end,dragging:true);
+            // Once Windows carries the drag, the browser stops answering questions
+            // about its page. The destination was read twice just before the press.
+            // Keep the owner, window and position checks. The next picture shows
+            // the result, and the drag is never repeated without one.
+            if(grip.Carried){
+                if(!ctx.Alive||!Hits(h,end)||Frame.Rect(h)!=bounds)throw new Reobserve("Drag destination covered.");
+                return;
+            }
+            Field actual;
+            try{actual=await Target(ctx,end,dragging:true);}
+            catch(Reobserve)when(web){
+                grip.Guard();
+                if(!grip.Carried||!ctx.Alive||!Hits(h,end)||Frame.Rect(h)!=bounds)throw;
+                return;
+            }
             grip.Guard();
             if(!SameDragTarget(destination,actual)||!ctx.Valid||!Hits(h,end)||Frame.Rect(h)!=bounds)
                 throw new Reobserve("Drag destination changed. Inspect the actual result.");

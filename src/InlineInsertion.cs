@@ -26,21 +26,21 @@ internal sealed partial class Desktop
         readonly bool plainPhrase;
         // Local to this insertion. A new command plans its own word groups.
         internal int? PreparedLetters;
-        readonly bool document;
+        readonly bool document,browser,hints;
         WordRange? initial;
         internal bool Bound=>initial!=null;
-        InlineInsertion(string id,string command,bool document){
-            this.id=id;this.command=command;this.document=document;
+        InlineInsertion(string id,string command,bool document,bool browser,bool hints){
+            this.hints=hints;this.id=id;this.command=command;this.document=document;this.browser=browser;
             plainPhrase=command.Length<=160&&command[0]!=' '&&command[^1]!=' '&&
                 command.Contains(' ')&&!command.Contains("  ")&&
                 command.All(c=>c==' '||char.IsAsciiLetterLower(c));
         }
-        internal static InlineInsertion? Plan(Field field,string command,bool document,bool restricted){
+        internal static InlineInsertion? Plan(Field field,string command,bool document,bool restricted,bool browser=false,bool hints=false){
             if(restricted||field.Sensitive||field.Address||field.Link||field.Button||
                (!document&&(!field.Edit||!field.PlainEdit))||document&&!field.WritableDocument||
                string.IsNullOrEmpty(field.RuntimeId)||field.RuntimeId.StartsWith("window:",StringComparison.Ordinal)||
                command.Length is 0 or >=WordDocumentLimit||command.Any(char.IsControl))return null;
-            return new(field.RuntimeId,command,document);
+            return new(field.RuntimeId,command,document,browser,hints);
         }
         internal bool BusyTiming(string text,int at,SessionBehavior state)=>
             plainPhrase&&at>=3&&at==confirmed&&text==command&&at+1<text.Length&&
@@ -104,6 +104,11 @@ internal sealed partial class Desktop
             if(status==EntryStatus.Present)confirmed=count;
             return status;
         }
+        internal static EntryStatus Arrived(string left,string right,string text,int count,string shown){
+            if(shown==left+text[..count]+right)return EntryStatus.Present;
+            for(int i=0;i<count;i++)if(shown==left+text[..i]+right)return EntryStatus.Pending;
+            return EntryStatus.Mismatch;
+        }
         internal EntryStatus? Inspect(AutomationElement node,string? expected,int count){
             confirmed=-1;
             var info=node.Current;
@@ -113,7 +118,18 @@ internal sealed partial class Desktop
             if(currentId!=id)return EntryStatus.Lost;
             // Bounded provider read. ReadRange checks value and text projection
             // agreement as well as the positions of both selection endpoints.
-            return Check(currentId,ReadRange(node,true,false),expected,count);
+            bool fresh=browser&&!document&&!Bound&&expected==null&&count==0;
+            WordRange? current;
+            try{current=ReadRange(node,true,false,allowEmptyBrowser:fresh,allowHint:hints);}
+            catch(Reobserve)when(hints&&browser&&initial!=null&&expected==command&&
+                node.TryGetCurrentPattern(ValuePattern.Pattern,out _)){
+                // Some pages report the cursor late. The box's own value is exact.
+                var shown=((ValuePattern)node.GetCurrentPattern(ValuePattern.Pattern)).Current.Value;
+                var status=Arrived(initial.Left,initial.Right,command,count,shown);
+                if(status==EntryStatus.Present)confirmed=count;
+                return status;
+            }
+            return Check(currentId,current,expected,count);
         }
     }
 }

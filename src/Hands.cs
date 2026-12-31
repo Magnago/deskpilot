@@ -84,6 +84,8 @@ internal sealed partial class Desktop
             .Select(r=>Rectangle.Inflate(Rectangle.FromLTRB((int)r.Left,(int)r.Top,(int)Math.Ceiling(r.Right),(int)Math.Ceiling(r.Bottom)),4,4))];
     }
     internal bool HybridViews{get;init;}
+    // Keep the capture path consistent across byte-for-byte tab and result checks.
+    internal bool ConsistentSnapshots{get;set;}
     internal async Task<Frame> Look(WindowContext ctx,Rectangle? area=null,bool check=true,bool allowLive=true){
         Refresh(ctx);
         try{
@@ -99,7 +101,7 @@ internal sealed partial class Desktop
             var (image,scanned,live)=await Task.Run(()=>{
                 long stamp=InteractionTiming.Now;
                 stop.ThrowIfCancellationRequested();
-                if(HybridViews&&allowLive&&area==null&&Hidden.Length==0&&Web(ctx)){
+                if(HybridViews&&!ConsistentSnapshots&&allowLive&&area==null&&Hidden.Length==0&&Web(ctx)){
                     var bounds=Frame.Rect(ctx.Window);
                     if(Screen.AllScreens.Any(s=>s.Bounds.IntersectsWith(bounds))&&
                        VideoFeed.FreshFrame(ctx,bounds,stop) is {} fresh&&!InputPacing.EmptyViewport(fresh))
@@ -119,6 +121,40 @@ internal sealed partial class Desktop
         if(x<0||x>=f.ImageSize.Width||y<0||y>=f.ImageSize.Height)throw new Reobserve("Invalid point.");
         return new(f.Bounds.X+(int)((x+.5)*f.Bounds.Width/f.ImageSize.Width),
             f.Bounds.Y+(int)((y+.5)*f.Bounds.Height/f.ImageSize.Height));
+    }
+    // Drop-down lists fade in. Wait until an open one has stopped changing.
+    internal async Task MenuRest(WindowContext ctx,Action check){
+        if(pace!=Pace.Robot||!Web(ctx))return;
+        long until=Environment.TickCount64+120;
+        while(Popups(ctx.Window).Count==0){
+            if(Environment.TickCount64>=until)return;
+            await Task.Delay(20,stop);
+        }
+        await ScrollRest.Wait(async()=>{check();return (await Look(Refresh(ctx),check:false)).Jpeg;},()=>Environment.TickCount64,stop,600);
+    }
+    // A browser's first answer for a point can be the panel around the control.
+    internal static bool Encloses(System.Windows.Rect panel,System.Windows.Rect control)=>
+        !panel.IsEmpty&&!control.IsEmpty&&control.Width>0&&control.Height>0&&panel.Contains(control)&&
+        panel.Width*panel.Height>=2*control.Width*control.Height;
+    // Right after a click the page itself can hold the keyboard for a moment,
+    // before its search box takes over. Wait for the box, then check it as usual.
+    async Task AwaitWebEditor(nint h,Action check){
+        long until=Environment.TickCount64+650;
+        while(Environment.TickCount64<until){
+            bool page;
+            try{
+                page=await Task.Run(()=>{
+                    var el=AutomationElement.FocusedElement;
+                    if(el==null)return true;
+                    var type=el.Current.ControlType;
+                    if(type!=ControlType.Document&&type!=ControlType.Pane&&type!=ControlType.Group)return false;
+                    return !el.TryGetCurrentPattern(ValuePattern.Pattern,out var raw)||((ValuePattern)raw).Current.IsReadOnly;
+                },stop).WaitAsync(TimeSpan.FromMilliseconds(500),stop);
+            }catch(Exception e)when(e is TimeoutException or ElementNotAvailableException or InvalidOperationException or COMException){page=true;}
+            check();
+            if(!page)return;
+            await Task.Delay(30,stop);
+        }
     }
     internal static bool Stable(Frame previous,Frame current,VisualAction action){
         if(previous.Bounds!=current.Bounds||previous.ImageSize!=current.ImageSize||previous.Handle!=current.Handle||
@@ -160,8 +196,54 @@ internal sealed partial class Desktop
     static bool InSheet(nint h,nint focus)=>focus!=0&&GetAncestor(focus,2)==h&&SheetFocus(ClassOf(focus));
     internal static bool DragItemType(ControlType type)=>type==ControlType.ListItem||
         type==ControlType.TreeItem||type==ControlType.TabItem;
-    static Field CheckElement(nint h,Point? point,bool button=false){
-        var el=point is {} pt?AutomationElement.FromPoint(new System.Windows.Point(pt.X,pt.Y)):AutomationElement.FocusedElement;
+    // A search box with suggestions keeps the keyboard while Chromium reports the
+    // highlighted suggestion as focused. Return the box only when exactly one open,
+    // writable combo box shares the nearest container. Otherwise keep what was reported.
+    internal static int SoleEditor(IReadOnlyList<(bool Open,bool Writable,bool Private)> boxes){
+        int found=-1;
+        for(int i=0;i<boxes.Count;i++){
+            if(!boxes[i].Open)continue;
+            if(found>=0||!boxes[i].Writable||boxes[i].Private)return -1;
+            found=i;
+        }
+        return found;
+    }
+    static AutomationElement? FocusedEditor(bool suggestions){
+        var el=AutomationElement.FocusedElement;
+        if(!suggestions||el==null||el.Current.ControlType!=ControlType.ListItem||el.Current.FrameworkId!="Chrome")return el;
+        var wanted=new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ComboBox);
+        var parent=TreeWalker.ControlViewWalker.GetParent(el);
+        for(int i=0;i<8&&parent!=null;i++,parent=TreeWalker.ControlViewWalker.GetParent(parent)){
+            var boxes=parent.FindAll(TreeScope.Descendants,wanted).Cast<AutomationElement>().Where(b=>!b.Current.IsOffscreen).ToArray();
+            int only=SoleEditor([..boxes.Select(b=>(
+                b.TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out var x)&&((ExpandCollapsePattern)x).Current.ExpandCollapseState==ExpandCollapseState.Expanded,
+                b.Current.IsEnabled&&b.TryGetCurrentPattern(ValuePattern.Pattern,out var v)&&!((ValuePattern)v).Current.IsReadOnly&&
+                    b.TryGetCurrentPattern(TextPattern.Pattern,out _),
+                b.Current.IsPassword))]);
+            if(only>=0)return boxes[only];
+            if(boxes.Length>0||parent.Current.ControlType==ControlType.Document)return el;
+        }
+        return el;
+    }
+    // Some pages replace a plain search box with a richer one on the first key.
+    // Continue only in a public editor at the same place that already holds
+    // exactly the dispatched prefix. Nothing is typed again.
+    internal static bool Replaces(Field before,Field after,string? shown,string sent)=>
+        sent.Length>0&&shown==sent&&after is {Edit:true,Sensitive:false,Address:false,RuntimeId.Length:>0}&&
+        !before.Address&&!before.Sensitive&&before.RuntimeId!=after.RuntimeId&&
+        SameEditorRegion(before.Area,after.Area,Rectangle.Empty);
+    static Field? ReplacementEditor(nint h,Field before,string sent){
+        try{
+            var el=FocusedEditor(true);
+            if(el==null||el.Current.FrameworkId!="Chrome"||!el.TryGetCurrentPattern(ValuePattern.Pattern,out var raw)||
+               ((ValuePattern)raw).Current.IsReadOnly)return null;
+            var after=CheckElement(h,null,suggestions:true);
+            return after.RuntimeId==string.Join(".",el.GetRuntimeId()??[])&&
+                Replaces(before,after,((ValuePattern)raw).Current.Value,sent)?after:null;
+        }catch(Exception e)when(e is Reobserve or InvalidOperationException or ElementNotAvailableException or COMException){return null;}
+    }
+    static Field CheckElement(nint h,Point? point,bool button=false,bool suggestions=false){
+        var el=point is {} pt?AutomationElement.FromPoint(new System.Windows.Point(pt.X,pt.Y)):FocusedEditor(suggestions);
         if(el==null)throw new Reobserve("No focused control.");
         var info=el.Current;
         // Some accessibility trees expose the caption rather than its button.
@@ -202,13 +284,13 @@ internal sealed partial class Desktop
             DragItem=point!=null&&DragItemType(info.ControlType)
         };
     }
-    async Task<Field> Target(WindowContext ctx,Point? point=null,bool dragging=false){
+    async Task<Field> Target(WindowContext ctx,Point? point=null,bool dragging=false,bool again=false){
         try{
             Field field;
             if(AccessGate.Stuck(ctx.Pid))field=Unread(ctx.Window,point);
             else{
                 bool button=point!=null&&ClickEvidence?.RequiresButton==true;
-                var reading=Task.Run(()=>CheckElement(ctx.Window,point,button),stop);
+                var reading=Task.Run(()=>CheckElement(ctx.Window,point,button,pace==Pace.Robot&&Web(ctx)),stop);
                 try{field=await reading.WaitAsync(TimeSpan.FromSeconds(2),stop);}
                 catch(TimeoutException)when(AccessGate.Abandon(ctx.Pid,Web(ctx),reading)){Blind();field=Unread(ctx.Window,point);}
             }
@@ -216,7 +298,28 @@ internal sealed partial class Desktop
             if(field.Sensitive)throw new Reobserve("That field takes a password or card detail. Leave it for the user, finish everything else and say what remains.");
             return field;
         }catch(Exception e)when(e is ElementNotAvailableException or COMException or TimeoutException){
+            // Read once more. Nothing has been pressed.
+            if(!again&&!dragging&&e is not TimeoutException&&pace==Pace.Robot&&Web(ctx)){
+                await Task.Delay(120,stop);
+                return await Target(ctx,point,again:true);
+            }
             throw new Reobserve("Control changed or not ready.");
+        }
+    }
+    // A browser first answers with the panel around a point, then the control.
+    // For a drag, ask until two answers in a row agree. Nothing is pressed here.
+    async Task<Field> SettledTarget(WindowContext ctx,Point point,bool dragging=false){
+        if(pace!=Pace.Robot||!Web(ctx))return await Target(ctx,point,dragging);
+        long until=Environment.TickCount64+900;
+        Field? last=null;
+        while(true){
+            Field? next=null;
+            try{next=await Target(ctx,point,dragging,again:true);}
+            catch(Reobserve)when(Environment.TickCount64<until){}
+            if(next!=null&&last!=null&&SameDragTarget(last,next)||next!=null&&Environment.TickCount64>=until)return next!;
+            last=next;
+            await Task.Delay(35,stop);
+            Guard(ctx.Window,dragging);
         }
     }
     internal async Task<Frame> VerifyLive(WindowContext ctx,Frame reference,VisualAction action){
@@ -341,9 +444,10 @@ internal sealed partial class Desktop
     internal int ReadingTicks(WindowContext ctx,Frame frame)=>human?.ReadingTicks(frame.ImageSize.Height*.82,TickHeight(ctx,frame))??5;
     // Set only after a verified landing and release on the original editor.
     internal int RefocusPreparation{get;private set;}
-    internal async Task Pointer(WindowContext ctx,Frame reference,VisualAction a,bool liveWheel=false,bool conditional=false,FormEntry? form=null,bool finalButton=false,WordPair? wordPair=null,TransferPlan? transfer=null,ScanPair? scan=null,ApproachResult? prior=null,WheelTrail? trail=null){
-        RefocusPreparation=0;
+    internal async Task Pointer(WindowContext ctx,Frame reference,VisualAction a,bool liveWheel=false,bool conditional=false,FormEntry? form=null,bool finalButton=false,WordPair? wordPair=null,TransferPlan? transfer=null,ScanPair? scan=null,ApproachResult? prior=null,WheelTrail? trail=null,bool shifted=false){
+        RefocusPreparation=0;EditorPending=false;
         long approachStart=Environment.TickCount64;
+        bool simple=pace==Pace.Robot&&Web(ctx)&&a.Op=="click"&&!conditional&&form==null&&wordPair==null&&transfer==null&&ClickEvidence?.RequiresButton!=true&&RequestedWord==null;
         FollowedLink=false;
         var h=ctx.Window;
         var p=Locate(reference,a.X!.Value,a.Y!.Value);
@@ -356,10 +460,10 @@ internal sealed partial class Desktop
             // Bind the destination before entering the source hover state.
             var end=Locate(reference,a.X2!.Value,a.Y2!.Value);
             if(!Hits(h,end))throw new Reobserve("Drag end outside window.");
-            plannedDrop=await Target(ctx,end);
+            plannedDrop=await SettledTarget(ctx,end);
             Guard(h);CheckPointer(startPoint);
         }
-        var hit=a.Op is not ("scroll" or "move")?Target(ctx,p):null;
+        var hit=a.Op is not ("scroll" or "move")?a.Op=="drag"?SettledTarget(ctx,p):Target(ctx,p):null;
         if(a.Op=="click"&&ClickEvidence is {RequiresButton:true} proof){
             proof.RequireButton(await hit!,p);
             Guard(h);CheckPointer(startPoint);
@@ -390,7 +494,30 @@ internal sealed partial class Desktop
         }
         await Task.WhenAll(pace==Pace.Robot?Task.CompletedTask:TravelToTarget(),verify,hit is null?Task.CompletedTask:hit);
         var actual=await verify;
-        if(!Stable(reference,actual,a))throw new Reobserve("Target moved. Remaining commands discarded.");
+        if(!Stable(reference,actual,a)){
+            // Scrolling needs the same pane, not the same picture. A choice just
+            // made in this batch often reveals more of the page.
+            bool pane=pace==Pace.Robot&&Web(ctx)&&a.Op=="scroll"&&reference.Host==null&&actual.Host==null&&
+                actual.Bounds==reference.Bounds&&actual.ImageSize==reference.ImageSize&&actual.SameWindow();
+            // Give a loading page one short pause, then follow a clear vertical shift.
+            if(simple&&!shifted){
+                await Task.Delay(140,stop);
+                Guard(h);CheckPointer(startPoint);
+                var settled=await Look(ctx,check:false);
+                if(settled.Bounds==reference.Bounds&&settled.ImageSize==reference.ImageSize&&settled.Host==null&&reference.Host==null&&
+                   PageShift.Find(reference.Jpeg,settled.Jpeg,a.X.Value,a.Y.Value) is {} dy&&(dy!=0||Stable(reference,settled,a))){
+                    var before=await hit!;
+                    var next=a with{Y=a.Y.Value+dy};
+                    var now=await Target(ctx,Locate(settled,next.X!.Value,next.Y!.Value));
+                    if(now.Edit==before.Edit&&now.Link==before.Link||dy!=0){
+                        Metrics.Milliseconds("page-shift",Math.Abs(dy));
+                        await Pointer(ctx,settled,next,liveWheel,shifted:true);
+                        return;
+                    }
+                }
+            }
+            if(!pane)throw new Reobserve("Target moved. Remaining commands discarded.");
+        }
         if(pace==Pace.Robot){
             Guard(h);CheckPointer(startPoint);
             await TravelToTarget();
@@ -405,8 +532,21 @@ internal sealed partial class Desktop
         }
         var landed=hit==null?null:await Target(ctx,p);
         if(a.Op=="click")ClickEvidence?.RequireButton(landed,p);
-        if(hit!=null&&!(human==null&&pace!=Pace.Robot?SameControl(await hit,landed!):MatchesTarget(await hit,landed!)))
-            throw new Reobserve("Control changed during approach.");
+        if(hit!=null&&(!(human==null&&pace!=Pace.Robot?SameControl(await hit,landed!):MatchesTarget(await hit,landed!))||
+           simple&&(await hit).Identity!=landed!.Identity))
+        {
+            // Hovering can rebuild a menu row or label. Go on only when the picture
+            // is still what was planned and the new control reads the same twice.
+            if(!simple)throw new Reobserve("Control changed during approach.");
+            var again=await Look(ctx,check:false);
+            var settled=await Target(ctx,p);
+            CheckPointer(p);
+            var planned=await hit;
+            if(!Stable(reference,again,a)||settled.Edit!=planned.Edit&&!Encloses(planned.Area,settled.Area)||settled.Address||settled.Identity!=landed!.Identity||
+               !MatchesTarget(landed,settled))
+                throw new Reobserve("Control changed during approach.");
+            landed=settled;hit=Task.FromResult(settled);
+        }
         if(plannedDrop!=null&&hit!=null&&!SameDragTarget(await hit,landed!))
             throw new Reobserve("Drag source unavailable or replaced.");
         if(pace==Pace.Robot&&hit!=null&&(await hit).Identity!=landed!.Identity)
@@ -473,6 +613,7 @@ internal sealed partial class Desktop
     }
     // Native controls and browsers may briefly retain capture during a focus
     // change. Only poll the exact editor just clicked. No key is sent here.
+    internal bool EditorPending{get;private set;}
     async Task AwaitEditorFocus(WindowContext owner,Point point,Field expected){
         long deadline=Environment.TickCount64+350;
         do{
@@ -488,6 +629,9 @@ internal sealed partial class Desktop
                 await Task.Yield();
             }
         }while(Environment.TickCount64<deadline);
+        // A page may open its own box instead. The next picture shows it. The
+        // caller still refuses any key planned for the original box.
+        if(Web(owner)){EditorPending=true;return;}
         throw new Reobserve("Clicked editor did not acquire focus. No keys sent.");
     }
     internal static bool SameEditorRegion(System.Windows.Rect before,System.Windows.Rect after,Rectangle child){
@@ -517,9 +661,9 @@ internal sealed partial class Desktop
         if(dispatched.SequenceEqual(actual.AsSpan()))return EntryStatus.Present;
         return dispatched.StartsWith(actual.AsSpan(),StringComparison.Ordinal)?EntryStatus.Pending:EntryStatus.Mismatch;
     }
-    static EntryStatus ProbeEntry(string id,string? expected,int count,bool inspect,WordRange? range=null,NativeInsertion? insertion=null,InlineInsertion? inline=null){
+    static EntryStatus ProbeEntry(string id,string? expected,int count,bool inspect,WordRange? range=null,NativeInsertion? insertion=null,InlineInsertion? inline=null,bool suggestions=false,bool adopted=false){
         try{
-            var node=AutomationElement.FocusedElement;
+            var node=FocusedEditor(suggestions);
             if(node==null||string.Join(".",node.GetRuntimeId()??[])!=id||
                !node.Current.IsEnabled||node.Current.IsPassword)return EntryStatus.Lost;
             if(insertion!=null){
@@ -535,7 +679,8 @@ internal sealed partial class Desktop
                     return EntryStatus.Lost;
                 return range.Progress(current,expected,count);
             }
-            if(!inspect||node.Current.ControlType!=ControlType.Edit||
+            bool list=(adopted||suggestions)&&node.Current.ControlType==ControlType.ComboBox;
+            if(!inspect||node.Current.ControlType!=ControlType.Edit&&!list||
                !node.TryGetCurrentPattern(ValuePattern.Pattern,out var raw)||raw is not ValuePattern value)
                 return expected==null?EntryStatus.Present:EntryStatus.Lost;
             var actual=value.Current.Value;
@@ -546,6 +691,8 @@ internal sealed partial class Desktop
                    !actual.EndsWith(range.Right,StringComparison.Ordinal))return EntryStatus.Mismatch;
                 actual=actual[range.Left.Length..^range.Right.Length];
             }
+            // A suggestion list may complete the word after the typed letters.
+            if(list&&count>0&&actual.StartsWith(expected[..count],StringComparison.Ordinal))return EntryStatus.Present;
             return EntryProgress(expected,count,actual);
         }catch(Exception ex)when(ex is InvalidOperationException or ElementNotAvailableException or COMException){
             return EntryStatus.Lost;
@@ -607,11 +754,52 @@ internal sealed partial class Desktop
         return true;
     }
     internal string AddressNote{get;private set;}="";
+    // A fresh, monitored browser edit can end with a blinking caret. Keep
+    // only the identity, geometry and signature for read-only final review.
+    // Robot only: the focused public editor, for judging a blinking caret.
+    internal async Task<System.Windows.Rect?> FocusedEditorArea(WindowContext ctx){
+        if(pace!=Pace.Robot||!Web(ctx)||AccessGate.Stuck(ctx.Pid))return null;
+        try{
+            return await Task.Run<System.Windows.Rect?>(()=>{
+                var el=FocusedEditor(true);
+                return el!=null&&el.Current is {HasKeyboardFocus:true,IsPassword:false,IsOffscreen:false}&&
+                    el.TryGetCurrentPattern(ValuePattern.Pattern,out var raw)&&!((ValuePattern)raw).Current.IsReadOnly?
+                    el.Current.BoundingRectangle:null;
+            }).WaitAsync(TimeSpan.FromMilliseconds(450),stop);
+        }catch(Exception e)when(e is TimeoutException or InvalidOperationException or ElementNotAvailableException or COMException){return null;}
+    }
+    // Robot only: after a page repaint, the next key may follow only in the
+    // editor that was clicked, or in one holding exactly what was typed.
+    internal async Task<bool> EditorReady(WindowContext ctx,Point? clicked,string? typed){
+        if(pace!=Pace.Robot||!Web(ctx)||AccessGate.Stuck(ctx.Pid)||clicked==null&&typed==null)return false;
+        try{
+            return await Task.Run(()=>{
+                var el=FocusedEditor(true);
+                return el!=null&&el.Current is {IsPassword:false,IsEnabled:true,IsOffscreen:false}&&
+                    el.TryGetCurrentPattern(ValuePattern.Pattern,out var raw)&&raw is ValuePattern v&&!v.Current.IsReadOnly&&
+                    (typed!=null?v.Current.Value==typed:el.Current.BoundingRectangle.Contains(new System.Windows.Point(clicked!.Value.X,clicked.Value.Y)));
+            }).WaitAsync(TimeSpan.FromMilliseconds(600),stop);
+        }catch(Exception e)when(e is TimeoutException or InvalidOperationException or ElementNotAvailableException or COMException){return false;}
+    }
+    internal sealed record BrowserEdit(WindowContext Owner,string Id,System.Windows.Rect Area,Transfer.TextSignature Content){
+        internal bool MatchesFocus(){
+            try{
+                var el=AutomationElement.FocusedElement;
+                return el!=null&&string.Join(".",el.GetRuntimeId()??[])==Id&&
+                    el.Current.ControlType==ControlType.Edit&&el.Current.FrameworkId=="Chrome"&&
+                    el.Current.HasKeyboardFocus&&el.Current.IsEnabled&&!el.Current.IsOffscreen&&
+                    !el.Current.IsPassword&&el.Current.BoundingRectangle==Area&&
+                    el.TryGetCurrentPattern(ValuePattern.Pattern,out var raw)&&raw is ValuePattern v&&
+                    !v.Current.IsReadOnly&&Content.Matches(v.Current.Value);
+            }catch(Exception e)when(e is InvalidOperationException or ElementNotAvailableException or COMException){return false;}
+        }
+    }
+    internal BrowserEdit? LastBrowserEdit{get;private set;}
     internal bool TypedAddress{get;private set;}
     Field? confirmedAddress,typedField;
     internal async Task Keyboard(WindowContext ctx,VisualAction a,Bitmap? capture,bool addressOnly=false,long? entryStart=null,bool conditional=false,FormEntry? form=null,int directLead=0,Action<EntryProof>? confirmEntry=null,WordPair? wordPair=null,TransferPlan? transfer=null){
         TextTransferNote=null;LastTransferSite=null;
-        TypedAddress=false;typedField=null;
+        TypedAddress=false;typedField=null;LastBrowserEdit=null;
         var expectedAddress=confirmedAddress;
         confirmedAddress=null;
         var h=ctx.Window;
@@ -635,7 +823,16 @@ internal sealed partial class Desktop
             throw new Reobserve("Editor is still changing. Inspect for partial input.");
         }
         bool transferTab=transfer!=null&&a.Op=="key"&&key is "tab" or "shift+tab";
+        if(pace==Pace.Robot&&Web(ctx)&&a.Op=="type"&&!addressOnly&&!conditional&&form==null&&transfer==null&&!AccessGate.Stuck(ctx.Pid)){
+            var resting=Cursor.Position;
+            await AwaitWebEditor(h,()=>{Guard(h);CheckPointer(resting);});
+        }
         var field=navigate&&RequestedWord==null&&!transferTab?null:await FocusedField();
+        // Ctrl+L can take a moment on a busy or blank page.
+        for(int i=0;i<8&&addressOnly&&pace==Pace.Robot&&field is not {Edit:true,Address:true};i++){
+            await Task.Delay(50,stop);
+            field=await FocusedField();
+        }
         if(transferTab){
             transfer!.RequireDeparture(ctx,focus,field,key!);
             Transfers.CheckCopy();
@@ -685,6 +882,20 @@ internal sealed partial class Desktop
             await Chord(h,Chords.All[key!],focus,
                 (human?.Behavior!=null||pace==Pace.Robot)&&Web(ctx)&&field is {Edit:true,Address:false}?field.RuntimeId:null,
                 null,verifyEnd);
+            if(key=="ctrl+a"&&pace==Pace.Robot&&Web(ctx)&&field is {Edit:true,Address:false,PlainEdit:true}){
+                // The browser reports a new selection a moment later. Typing before
+                // that would be checked as an insertion instead of a replacement.
+                long until=Environment.TickCount64+400;
+                while(Environment.TickCount64<until){
+                    bool all;
+                    try{all=await Task.Run(()=>ReadSelection(field.RuntimeId,true),stop).WaitAsync(TimeSpan.FromMilliseconds(300),stop) is {} now&&
+                        now.Selected.Length==now.Line.Length;}
+                    catch(Exception e)when(e is Reobserve or TimeoutException){all=false;}
+                    Ready();
+                    if(all)break;
+                    await Task.Delay(20,stop);
+                }
+            }
             if(pace==Pace.Robot&&key=="end"&&resumeBoundary is {} boundary&&
                ctx==boundary.Owner&&field?.RuntimeId==boundary.Editor.RuntimeId){
                 // SendInput may finish before the application applies End.
@@ -791,7 +1002,8 @@ internal sealed partial class Desktop
         var insertion=priorNative?.Insertion??(watch&&nativeEntry&&range==null&&value.Length<=WordDocumentLimit
             ?new NativeInsertion(nativeDocument):null);
         var inline=InlineInsertion.Plan(field,value,nativeDocument,
-            !watch||range!=null||form!=null||focus==0||addressOnly||addressInput||InSheet(h,focus));
+            !watch||range!=null||form!=null||focus==0||addressOnly||addressInput||InSheet(h,focus),browser:Web(ctx),hints:pace==Pace.Robot);
+        bool suggestions=pace==Pace.Robot&&Web(ctx),adopted=false;
         using var burst=watch&&!field.Address&&!value.Any(c=>char.IsControl(c)||char.IsSurrogate(c))
             ?MeasureEntry(start):null;
         async Task CheckEntry(int count,bool first=false,bool held=false,bool shifted=false){
@@ -819,7 +1031,7 @@ internal sealed partial class Desktop
                         var result=priorNative!=null?
                             ProbeEntry(id,priorNative.Command,priorNative.Sent+count,true,insertion:insertion):
                             ProbeEntry(id,empty||resuming||inline?.Bound==true||range!=null&&!first?value:null,
-                                count,first||empty||range!=null,range,insertion,inline);
+                                count,first||empty||range!=null,range,insertion,inline,suggestions,adopted);
                         if(first&&origin!=null){
                             try{origin.Require(ctx,focus,field,ReadSelection(id,true));}
                             catch(Reobserve){throw new Handoff(FocusCheckpoint.Changed);}
@@ -830,7 +1042,7 @@ internal sealed partial class Desktop
                         // IsEnabled and reading the value for the last key.
                         // Confirm focus again *after* the value readback.
                         if((pace==Pace.Robot||insertion?.Bound==true||inline?.Bound==true||range is {Selected.Length:>0})&&(result is EntryStatus.Present or EntryStatus.Empty)&&
-                           ProbeEntry(id,null,0,false)==EntryStatus.Lost)return EntryStatus.Lost;
+                           ProbeEntry(id,null,0,false,suggestions:suggestions)==EntryStatus.Lost)return EntryStatus.Lost;
                         return result;
                     },stop);
                     status=await probe.WaitAsync(TimeSpan.FromMilliseconds(Math.Max(1,deadline-Environment.TickCount64)),stop);
@@ -856,6 +1068,18 @@ internal sealed partial class Desktop
                     // Keep its original focus guards and visual verification.
                     if(nativeDocument&&range==null&&inline==null)watch=false;
                 }
+            }
+            if(status==EntryStatus.Lost&&suggestions&&!adopted&&empty&&count>0&&!resuming&&range==null&&
+               form==null&&transfer==null&&wordPair==null&&insertion==null&&inline==null){
+                long until=Environment.TickCount64+700;
+                do{
+                    var before=field;
+                    var next=await Task.Run(()=>ReplacementEditor(h,before,value[..count]),stop).WaitAsync(TimeSpan.FromSeconds(1),stop);
+                    CheckReady();
+                    if(pointer!=Cursor.Position)throw new OperatorIntervention("Pointer moved during input verification.");
+                    if(next!=null){field=next;adopted=true;return;}
+                    await Task.Delay(30,stop);
+                }while(Environment.TickCount64<until);
             }
             if(status is EntryStatus.Mismatch or EntryStatus.Lost or EntryStatus.Pending){
                 // A held sequence is unwound by Roll's finally before any wait.
@@ -1081,6 +1305,9 @@ internal sealed partial class Desktop
            !AccessGate.Stuck(ctx.Pid)&&typed==value.Length&&typed==Characters-beforeEntry&&
            field is {PlainEdit:true,Address:false,Sensitive:false}&&focus!=0)
             confirmEntry?.Invoke(new(ctx,field,focus,insertion){DeliveredAt=deliveredAt});
+        if(Web(ctx)&&empty&&watch&&!resuming&&!conditional&&!addressOnly&&!rebound&&form==null&&
+           field is {PlainEdit:true,Address:false,Sensitive:false}&&typed==value.Length&&focus!=0)
+            LastBrowserEdit=new(ctx,field.RuntimeId,field.Area,new(value));
         TypedAddress=field.Address&&Web(ctx);
         typedField=TypedAddress?field:null;
         Metrics.Typed(value.Length,start,field.Address);
