@@ -95,7 +95,7 @@ While it works, the bar gives way to a small badge that says what DeskPilot is d
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TD
     A[Your request] --> B[Picture of the<br>chosen window]
     B --> C[AI model plans<br>the next steps]
     C --> D{Target still<br>there?}
