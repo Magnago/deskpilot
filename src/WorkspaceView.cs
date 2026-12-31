@@ -9,7 +9,7 @@ internal sealed partial class Workspace
     const int Slim=236,Full=440,Card=520,Most=8;
     readonly FlightPicker provider=new(){AccessibleName="Model",
         Items={"Terra · Medium","Haiku · Medium","Terra · Low","Haiku API"},SelectedIndex=0};
-    readonly ChoiceStrip modePicker=new("Mode",0,"Human","Robot"),
+    readonly ChoiceStrip modePicker=new("Mode",1,"Human","Robot"),
         inference=new("Inference",1,"Standard","Fast (more usage)"),
         video=new("Live vision",0,"Hybrid","Sheet","Frames","Snapshots"),
         duration=new("Task time limit",3,"6 min","15 min","30 min","60 min","120 min");
@@ -124,6 +124,7 @@ internal sealed partial class Workspace
             DescribeSettings();
             ArrangeView();
         };
+        draftCorrections.Enabled=AutoEstimate;
         modePicker.SelectionChanged+=()=>{
             draftCorrections.Enabled=modePicker.Enabled&&AutoEstimate;
             DescribeSettings();

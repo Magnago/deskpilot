@@ -2,6 +2,10 @@
 
 Development notes, newest first. Older entries describe the app as it was then, and mention builds and reports that are not in this repository.
 
+## 8.10.0 preview 116 | Robot is the default
+
+DeskPilot now starts in Robot mode. Human is still one click away in Settings.
+
 ## 8.10.0 preview 115 | One DeskPilot on screen
 
 The main bar no longer sits behind the page during a task. Only the status badge shows. The bar returns when the task ends or pauses, or when you choose it in the taskbar.

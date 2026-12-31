@@ -80,9 +80,9 @@ More detail is in the [user guide](docs/START-HERE.txt).
 
 <img src="docs/images/settings.png" alt="DeskPilot settings with Mode and Model" align="right" width="380">
 
-**Robot** goes as fast as the apps and the model allow. Choose it for real work, above all on websites.
+**Robot** is the default. It goes as fast as the apps and the model allow. Use it for real work, above all on websites.
 
-**Human** moves, types and reads at a natural pace, with an estimate of the time left. It was made for a university robotics demonstration, where people need to follow what the machine is doing. It is the default. It can also show and correct small typos in Word and Notepad, which you can turn off in Advanced.
+**Human** moves, types and reads at a natural pace, with an estimate of the time left. It was made for a university robotics demonstration, where people need to follow what the machine is doing. It can also show and correct small typos in Word and Notepad, which you can turn off in Advanced.
 
 The newest website fixes are in Robot mode only, including drag and drop, exact links and pages that shift.
 

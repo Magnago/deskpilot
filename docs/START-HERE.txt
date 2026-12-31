@@ -1,7 +1,7 @@
-DeskPilot 8.10.0 preview 115 | Academic robotics build for Windows x64
+DeskPilot 8.10.0 preview 116 | Academic robotics build for Windows x64
 
-Settings has two main choices, Mode and Model. Human starts at natural
-pace and shows a live time estimate. Robot skips simulated delays.
+Settings has two main choices, Mode and Model. Robot is the default and
+skips simulated delays. Human uses a natural pace and a time estimate.
 Both start with automatic actions and window selection. Esc stops a run.
 Click the bar from your chosen app. Its images may be sent to the model.
 
@@ -70,7 +70,7 @@ a confirmed prefix. Check uncertain transfers before a new request.
 When taking over, check partial input before using Resume. Esc stops
 the session. Treat an unconfirmed release as a reason to stop testing.
 
-Settings > Mode defaults to Human. Robot removes simulated pauses. Both
+Settings > Mode defaults to Robot. Robot removes simulated pauses. Both
 modes verify input. Use the temporary Dispatch, Rates and Report exercise
 in WORKFLOWS.md to demonstrate revisiting a changed window.
 
@@ -153,7 +153,7 @@ windows out of view. Auto mode and Auto context start enabled. Supervise all
 activity. Escape stops work. F8 pauses if the shortcut is available. End session
 clears the conversation and its behavior state.
 
-Settings > Mode defaults to Human. Robot removes simulated pauses. Both use
+Settings > Mode defaults to Robot. Robot removes simulated pauses. Both use
 native Windows input. Model response, checks and application readiness still
 take time. Physical input can pause automated work. Inspect any partial edits
 before resuming. Use Escape to stop before taking control.

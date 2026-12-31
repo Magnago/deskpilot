@@ -41,8 +41,10 @@ internal static class UiTrial
         Check(!view.Tucked&&view.Opacity==1,"the bar returns after a task");
         Check(view.Controls.OfType<ComboBox>().Count()==1&&models.DropDownStyle==ComboBoxStyle.DropDownList&&
             models.Items.Cast<string>().SequenceEqual(["Terra · Medium","Haiku · Medium","Terra · Low","Haiku API"]),"single dropdown contains all four models");
-        Check(buttons.Select(b=>b.Text).SequenceEqual(["Human","Robot"])&&buttons[0].Selected&&
-            view.SelectedPace==Pace.Humanized&&view.AutoEstimate&&slips.Checked&&view.DraftCorrections,"Human defaults to natural timing, live estimates and draft corrections");
+        Check(buttons.Select(b=>b.Text).SequenceEqual(["Human","Robot"])&&buttons[1].Selected&&view.SelectedPace==Pace.Robot&&
+            !view.AutoEstimate&&!view.DraftCorrections&&!slips.Enabled,"Robot is the default mode");
+        Press(buttons[0]);
+        Check(buttons[0].Selected&&view.SelectedPace==Pace.Humanized&&view.AutoEstimate&&slips.Checked&&slips.Enabled&&view.DraftCorrections,"Human has natural timing, live estimates and draft corrections");
         Check(models.Top>picker.Bottom&&more.Top>models.Bottom&&view.ClientRectangle.Contains(more.Bounds),"main rows fit without overlap");
         Check(research.Checked&&focus.Checked&&duration.SelectedIndex==3&&vision.SelectedIndex==0,"automation and context on with Hybrid and 60 minute limit");
         Check(view.Mode==Provider.TerraFast&&tier.Enabled,"Terra Medium defaults to Fast");
