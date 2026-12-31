@@ -33,7 +33,7 @@ internal static class NavigationReadiness
         clock??=()=>Environment.TickCount64;
         delay??=Task.Delay;
         long start=clock(),changed=start;
-        long since=start,lastCapture=0;
+        long since=start,lastCapture=0,steady=start;
         int probes=0;
         void Check(){stop.ThrowIfCancellationRequested();guard();}
         async Task<Frame> Read(bool share){
@@ -102,6 +102,13 @@ internal static class NavigationReadiness
             // reuse the classification after a repaint, even a small one.
             bool empty=last.Jpeg.AsSpan().SequenceEqual(next.Jpeg)?blank:InputPacing.EmptyViewport(next);
             if(empty){
+                if(!last.Jpeg.AsSpan().SequenceEqual(next.Jpeg))steady=clock();
+                // A short page that has been drawn is finished once not a single dot moves.
+                if(robot&&!fragment&&clock()-start>=450&&clock()-steady>=300&&InputPacing.Sparse(next)){
+                    safe=await Read(true);
+                    if(next.Jpeg.AsSpan().SequenceEqual(safe.Jpeg))return new(safe,!readAhead,shifted,probes);
+                    next=safe;steady=clock();
+                }
                 if(!blank)changed=clock();
                 unchanged=0;blank=true;last=next;shifted=false;budget=3600;quiet=Math.Max(quiet,95);
                 continue;

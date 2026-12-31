@@ -101,7 +101,7 @@ internal sealed partial class Desktop
         if(!limit.Applies(owner,requestLiteral))
             throw new Handoff("An interrupted edit or transfer cannot be safely replayed. Inspect the result and give a new instruction.");
         var command=limit.Command!;
-        var boundary=new PausedEdit(owner!,limit.Editor!,command,limit.Sent,Cursor.Position,limit.Insertion);
+        var boundary=new PausedEdit(owner!,limit.Editor!,command,limit.Sent,SharedMouse.At,limit.Insertion);
         var status=await ResumeCaret(owner!,boundary);
         if(status!=CaretState.AtEnd)throw new Handoff("The original field, prefix and caret could not be confirmed. No further input sent.");
         if(limit.Sent==command.Length)

@@ -47,7 +47,7 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
     [DllImport("user32.dll")] static extern nint GetForegroundWindow();
     internal static bool InFront(nint hwnd)=>Front() is var front&&(front==hwnd||hwnd!=0&&IsPopup(front,hwnd));
     // Packaged programs nest their own window in a frame. Always speak of the outermost one.
-    static nint Front()=>GetForegroundWindow() is var h&&h!=0&&GetAncestor(h,2) is var top&&top!=0?top:h;
+    internal static nint Front()=>GetForegroundWindow() is var h&&h!=0&&GetAncestor(h,2) is var top&&top!=0?top:h;
     [DllImport("user32.dll")] static extern nint WindowFromPoint(Point p);
     [DllImport("user32.dll")] static extern nint GetAncestor(nint hwnd,uint flags);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
@@ -72,7 +72,9 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
         bool Down(int key)=>GetAsyncKeyState(key)<0&&own?.Contains((ushort)key)!=true;
         if(Down(0x1b)) throw new OperationCanceledException();
         if(!InFront(target))throw new InteractionChangedException("Stopped because focus changed.");
-        if((GetAsyncKeyState(1)<0)!=dragging || GetAsyncKeyState(2)<0 ||
+        // Between steps the operator may be clicking elsewhere with the shared mouse.
+        bool buttons=SharedMouse.Live is not {} shared||shared.Holding;
+        if(buttons&&((GetAsyncKeyState(1)<0)!=dragging || GetAsyncKeyState(2)<0) ||
            Down(16) || Down(17) || Down(18) || Down(91) || Down(92))
             throw new OperatorIntervention("Stopped because a mouse or modifier key is held.");
     }
@@ -80,7 +82,7 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
     void Send(params Input[] events)
     {
         try{
-            if(link!=null)link.Send(Cursor.Position,events);
+            if(link!=null)link.Send(SharedMouse.At,events);
             else native.Send(events);
         }catch(OperationCanceledException)when(link==null&&stop.IsCancellationRequested){throw;}
         catch{
@@ -90,7 +92,7 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
         attempt?.Sent(events);
         entryTiming?.Sent(events,InteractionTiming.Now);
         if(formTiming!=null)formTiming.Delivered(events,InteractionTiming.Now);
-        if(InputProbe!=null)foreach(var input in events)InputProbe(new(input.Kind,input.MouseFlags,input.Wheel,input.Key,input.Character,input.KeyFlags,Cursor.Position));
+        if(InputProbe!=null)foreach(var input in events)InputProbe(new(input.Kind,input.MouseFlags,input.Wheel,input.Key,input.Character,input.KeyFlags,SharedMouse.At));
     }
     // Null in normal use. The Windows input test observes dispatched events,
     // timestamps and cursor positions without adding a global keyboard/mouse hook.
@@ -130,7 +132,7 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
     {
         var token=stop;
         token.ThrowIfCancellationRequested();
-        var origin=Cursor.Position;
+        var origin=SharedMouse.At;
         var expected=origin;
         var screens=Screen.AllScreens.Select(s=>s.Bounds).ToArray();
         if(!OnDisplay(screens,target))throw new Reobserve("Target is off screen.");
@@ -152,7 +154,7 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
             double fraction=pace==Pace.Robot?1:Math.Min(1,clock.Elapsed.TotalMilliseconds/Math.Max(1,duration));
             // Poll a long approach once in flight. A changed control requires a new
             // observation and plan. Never chase a moving target across the screen.
-            if(!sampled&&inspect&&feedback!=null&&Halfway(origin,Cursor.Position,target)){
+            if(!sampled&&inspect&&feedback!=null&&Halfway(origin,SharedMouse.At,target)){
                 sampled=true;
                 await feedback();
                 cancel.ThrowIfCancellationRequested();
@@ -169,7 +171,7 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
             }
             beforeStep?.Invoke();
             expected=step;
-            if(link!=null)link.Move(Cursor.Position,expected);
+            if(link!=null)link.Move(SharedMouse.At,expected);
             else if(pace==Pace.Robot){
                 // Queue a native, non-coalescing motion event before button
                 // events. SetCursorPos alone can skip intermediate drag events.
@@ -185,8 +187,8 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
             progress?.Invoke(expected);
             if(pace!=Pace.Robot)await Task.Delay(human?.MotionTick(curved?.Progress??fraction)??12,token);
             // A display refresh may report a stale position briefly. Never click until it settles.
-            if (Cursor.Position!=expected) {
-                for(int i=0;i<8&&Cursor.Position!=expected;i++){
+            if (SharedMouse.At!=expected) {
+                for(int i=0;i<8&&SharedMouse.At!=expected;i++){
                     await Task.Delay(15,token);Guard(window,dragging);
                 }
                 Guard(window,dragging);
@@ -194,11 +196,11 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
             }
         }
         Guard(window,dragging);
-        if(Cursor.Position!=target || !Hits(window,target))
+        if(SharedMouse.At!=target || !Hits(window,target))
             throw new Reobserve("The control is no longer visible. Nothing clicked.");
     }
     void CheckPointer(Point expected) {
-        var current=Cursor.Position;
+        var current=SharedMouse.At;
         link?.Verify(current);
         int distance=Math.Max(Math.Abs(current.X-expected.X),Math.Abs(current.Y-expected.Y));
         if(distance>2)throw new OperatorIntervention("Pointer moved outside the planned path.");
@@ -271,6 +273,7 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
         return SetForegroundWindow(h);
     }
     internal static bool SubmitHeld()=>GetAsyncKeyState(13)<0||GetAsyncKeyState(119)<0||GetAsyncKeyState(32)<0||GetAsyncKeyState(1)<0;
+    internal static bool ButtonHeld()=>GetAsyncKeyState(1)<0||GetAsyncKeyState(2)<0;
     internal static bool EscapeHeld()=>GetAsyncKeyState(27)<0;
     static bool Held()=>new[]{1,2,16,17,18,91,92}.Any(k=>GetAsyncKeyState(k)<0);
     // Never compete with the user. Send nothing until their input has paused.
@@ -305,9 +308,41 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
         }
         throw new OperatorIntervention("The task window lost focus. Inspect partial work before resuming.");
     }
+    // Set by the session. Brings the task back to the front after the operator clicked elsewhere.
+    internal Func<WindowContext,Task<bool>>? Return{get;set;}
+    Task<bool> Back(WindowContext ctx)=>SharedMouse.Live==null||Return==null?Task.FromResult(false):Return(ctx);
+    // True when it was the operator's click that took the window away.
+    internal bool Interrupted(WindowContext ctx)=>SharedMouse.Live is {} mouse&&!InFront(ctx.Window)&&mouse.Clicks!=seenClicks;
+    int seenClicks=SharedMouse.Live?.Clicks??0;
+    // The operator clicked another window while Robot was working. Wait until that click
+    // is over, then return to the task. A window opened by the task itself is left in front.
+    internal async Task<bool> Reclaim(WindowContext? ctx,HashSet<nint> known){
+        if(SharedMouse.Live is not {} mouse||ctx==null)return false;
+        int counted=mouse.Clicks;
+        // A click still on its way to another window is not over yet. Keep it in mind.
+        if(InFront(ctx.Window)){if(mouse.Settled(450))seenClicks=counted;return false;}
+        GetWindowThreadProcessId(Front(),out uint owner);
+        if(owner==Environment.ProcessId)throw new OperatorIntervention("DeskPilot was opened.");
+        if(mouse.Clicks==seenClicks)return false;
+        // Another program opened with that click belongs to the operator, not to the task.
+        bool opened=Front() is var front&&!known.Contains(MainOf(front))&&Successor(ctx,known,false)!=null;
+        if(opened)return false;
+        await mouse.Quiet(450,stop);
+        // The title may have changed meanwhile, as after sending a form. It is still the same window.
+        if(!ctx.Alive)return false;
+        counted=mouse.Clicks;
+        // Windows can refuse while the operator is moving the mouse. Ask again.
+        for(int again=0;again<4&&!InFront(ctx.Window);again++){
+            Raise(ctx.Window);
+            for(int i=0;i<6&&!InFront(ctx.Window);i++)await Task.Delay(25,stop);
+        }
+        seenClicks=counted;
+        Metrics.Milliseconds("window-returned",1);
+        return InFront(ctx.Window);
+    }
     internal Task<WindowContext> Regain(WindowContext from,HashSet<nint> known,bool ours,Point pointer)=>
         AwaitTaskOwner(()=>{
-            RequireStill(pointer,Cursor.Position);
+            RequireStill(pointer,SharedMouse.At);
             if(InFront(from.Window)&&IdentifyContext(from.Window) is {} same&&SameOwner(from,same))return same;
             return Successor(from,known,ours);
         },()=>Task.Delay(80,stop),stop);
@@ -344,7 +379,7 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
         var up=down.Reverse().Select(k=>{k.KeyFlags|=2;return k;}).ToArray();
         if(human==null){
             if(pace==Pace.Robot){
-                var initial=Cursor.Position;
+                var initial=SharedMouse.At;
                 if(!string.IsNullOrEmpty(editId)){
                     try{
                         var status=await Task.Run(()=>ProbeEntry(editId,null,0,false),stop)
@@ -361,7 +396,7 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
             if(pace==Pace.Robot)await Task.Yield();
             return;
         }
-        var pointer=Cursor.Position;
+        var pointer=SharedMouse.At;
         int held=0;
         try{
             for(int i=0;i<down.Length;i++){
@@ -377,7 +412,7 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
                 }
                 if(i==down.Length-1&&verifyTarget!=null)await verifyTarget();
                 Guard(h,own:keys[..i]);
-                if(Cursor.Position!=pointer)throw new OperatorIntervention("Pointer moved during shortcut.");
+                if(SharedMouse.At!=pointer)throw new OperatorIntervention("Pointer moved during shortcut.");
                 if(focus!=0&&focus!=KeyFocus(h)||KeyLayout.Of(h)!=layout)
                     throw new Reobserve("Focus or layout changed during shortcut.");
                 if(keys.Take(i).Any(k=>GetAsyncKeyState(k)>=0))

@@ -135,7 +135,8 @@ internal sealed partial class Desktop
         app.Start();
         var launched=Environment.TickCount64;
         // Another window can surface by itself while a program starts. Only the user's own input counts.
-        bool Interrupted()=>QuietFor()+250<Environment.TickCount64-launched;
+        // With a shared mouse, moving it means nothing. Only wait until a click elsewhere is over.
+        bool Interrupted()=>SharedMouse.Live is {} mouse?!mouse.Settled(450):QuietFor()+250<Environment.TickCount64-launched;
         for(int i=0;i<110;i++){
             if(pace!=Pace.Robot||i>0)await Task.Delay(120,stop);
             var foreground=Front();
@@ -158,7 +159,7 @@ internal sealed partial class Desktop
                 if(fresh!=0&&!stop.IsCancellationRequested){
                     Raise(fresh);launched=Environment.TickCount64;
                 }
-            }else if(foreground!=0&&foreground!=owner&&old.Contains(foreground)&&Interrupted()){
+            }else if(SharedMouse.Live==null&&foreground!=0&&foreground!=owner&&old.Contains(foreground)&&Interrupted()){
                 throw new OperatorIntervention("Focus changed during launch.");
             }
         }

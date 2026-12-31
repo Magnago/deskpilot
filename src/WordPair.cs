@@ -72,7 +72,7 @@ internal sealed partial class Desktop
             stop.ThrowIfCancellationRequested();
             Guard(ctx.Window);
             CheckPointer(point);
-            if(!ctx.Valid||KeyFocus(ctx.Window)!=focus||Cursor.Position!=point||!Hits(ctx.Window,point)||
+            if(!ctx.Valid||KeyFocus(ctx.Window)!=focus||SharedMouse.At!=point||!Hits(ctx.Window,point)||
                Hidden.Length!=0||AccessGate.Stuck(ctx.Pid)||Popups(ctx.Window).Count!=0)
                 throw new Handoff("Editor interrupted during selection. No automatic replacement.");
         }

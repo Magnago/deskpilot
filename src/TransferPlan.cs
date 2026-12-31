@@ -301,7 +301,7 @@ internal sealed partial class Desktop
         void Check(){
             stop.ThrowIfCancellationRequested();
             Guard(h);CheckPointer(pointer);
-            if(!owner.Valid||focus==0||KeyFocus(h)!=focus||Cursor.Position!=pointer||Popups(h).Count!=0||
+            if(!owner.Valid||focus==0||KeyFocus(h)!=focus||SharedMouse.At!=pointer||Popups(h).Count!=0||
                Hidden.Length!=0||AccessGate.Stuck(owner.Pid)||InSheet(h,focus))
                 throw new Handoff("The transfer was interrupted. Inspect both fields before continuing.");
             Transfers.CheckCopy();

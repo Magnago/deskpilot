@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: ROUNDS="1 2 3" benchmark/run.sh [options] <task ids>
-# Options: --browser=Edge --size=900,700 --zoom=2 --lang=pt-BR
-# Uses the real mouse and keyboard, one task at a time. Touch either to stop.
+# Options: --browser=Edge --size=900,700 --zoom=2 --lang=pt-BR --busy --model=haiku
+# Uses the real mouse and keyboard, one task at a time. Press a key to stop.
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here/bin/Release/net10.0-windows" || { echo "Build benchmark/Sites.csproj first."; exit 1; }
 opts=(); ids=(); for a in "$@"; do case "$a" in --*) opts+=("$a");; *) ids+=("$a");; esac; done

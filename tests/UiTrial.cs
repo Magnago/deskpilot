@@ -40,7 +40,7 @@ internal static class UiTrial
         view.Tuck(false);
         Check(!view.Tucked&&view.Opacity==1,"the bar returns after a task");
         Check(view.Controls.OfType<ComboBox>().Count()==1&&models.DropDownStyle==ComboBoxStyle.DropDownList&&
-            models.Items.Cast<string>().SequenceEqual(["Terra · Medium","Haiku · Medium","Terra · Low","Haiku API"]),"single dropdown contains all four models");
+            models.Items.Cast<string>().SequenceEqual(["Terra · Medium","Haiku · Medium","Haiku API"]),"single dropdown contains all three models");
         Check(buttons.Select(b=>b.Text).SequenceEqual(["Human","Robot"])&&buttons[1].Selected&&view.SelectedPace==Pace.Robot&&
             !view.AutoEstimate&&!view.DraftCorrections&&!slips.Enabled,"Robot is the default mode");
         Press(buttons[0]);
@@ -48,7 +48,7 @@ internal static class UiTrial
         Check(models.Top>picker.Bottom&&more.Top>models.Bottom&&view.ClientRectangle.Contains(more.Bounds),"main rows fit without overlap");
         Check(research.Checked&&focus.Checked&&duration.SelectedIndex==3&&vision.SelectedIndex==0,"automation and context on with Hybrid and 60 minute limit");
         Check(view.Mode==Provider.TerraFast&&tier.Enabled,"Terra Medium defaults to Fast");
-        foreach(var (index,mode) in new[]{(1,Provider.Subscription),(2,Provider.TerraLow),(3,Provider.Api),(0,Provider.TerraFast)}){
+        foreach(var (index,mode) in new[]{(1,Provider.Subscription),(2,Provider.Api),(0,Provider.TerraFast)}){
             models.SelectedIndex=index;
             Check(view.Mode==mode&&tier.Enabled==(index==0),"model mapping and inference availability "+mode);
         }

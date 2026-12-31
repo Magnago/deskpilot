@@ -35,7 +35,7 @@ internal sealed partial class Desktop
     async Task<bool> ReturnTarget(WindowContext ctx,Point point){
         if(resumeBoundary is not {ExactAtReview:true} work||work.Owner!=ctx||
            !ctx.Valid||!Hits(ctx.Window,point)||AccessGate.Stuck(ctx.Pid))return false;
-        var before=Cursor.Position;
+        var before=SharedMouse.At;
         Guard(ctx.Window);
         try{
             var observed=await Task.Run(()=>InspectPaused(work,point,out _),stop)

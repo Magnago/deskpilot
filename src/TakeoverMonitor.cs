@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 namespace DeskPilot;
 
 // Only inspect the device header. Never read the payload, keystrokes or movement.
-internal sealed class TakeoverMonitor(Action stop,bool dedicatedThread=false):NativeWindow,IDisposable
+internal sealed class TakeoverMonitor(Action stop,bool dedicatedThread=false,bool mouse=true):NativeWindow,IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]
     struct Device{internal ushort Page,Usage;internal uint Flags;internal nint Target;}
@@ -15,7 +15,8 @@ internal sealed class TakeoverMonitor(Action stop,bool dedicatedThread=false):Na
     internal void Listen(){
         CreateHandle(new CreateParams{Parent=-3,Caption="DeskPilot takeover guard"});
         Device Watch(ushort usage)=>new(){Page=1,Usage=usage,Flags=0x100,Target=Handle};
-        if(!RegisterRawInputDevices([Watch(2),Watch(6)],2,(uint)Marshal.SizeOf<Device>()))
+        Device[] watched=mouse?[Watch(2),Watch(6)]:[Watch(6)];
+        if(!RegisterRawInputDevices(watched,(uint)watched.Length,(uint)Marshal.SizeOf<Device>()))
             throw new InvalidOperationException("Cannot monitor device takeover.");
         registered=true;
     }
@@ -31,7 +32,8 @@ internal sealed class TakeoverMonitor(Action stop,bool dedicatedThread=false):Na
     }
     public void Dispose(){
         Device Remove(ushort usage)=>new(){Page=1,Usage=usage,Flags=1};
-        if(registered)RegisterRawInputDevices([Remove(2),Remove(6)],2,(uint)Marshal.SizeOf<Device>());
+        Device[] watched=mouse?[Remove(2),Remove(6)]:[Remove(6)];
+        if(registered)RegisterRawInputDevices(watched,(uint)watched.Length,(uint)Marshal.SizeOf<Device>());
         registered=false;
         if(Handle!=0)DestroyHandle();
     }

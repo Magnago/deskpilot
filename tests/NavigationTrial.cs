@@ -113,6 +113,31 @@ internal static class NavigationTrial
         ];
     }
 
+    // A confirmation with one line of text is complete. A bare canvas, or one still changing, is not.
+    static async Task ShortPages(){
+        Frame Note(string text){
+            using var bmp=new Bitmap(960,600);
+            using var g=Graphics.FromImage(bmp);
+            using var bold=new Font("Segoe UI",20,FontStyle.Bold);
+            g.Clear(Color.White);g.FillRectangle(Brushes.LightSteelBlue,0,0,960,80);
+            g.DrawString(text,bold,Brushes.Black,40,150);
+            return Frame.Encode(bmp,1,1,new(0,0,960,600));
+        }
+        Frame done=Note("Order received"),bare=Note(""),loading=Note("Loading"),wait=Note("Loading. . .");
+        Check(InputPacing.EmptyViewport(done)&&InputPacing.Sparse(done)&&!InputPacing.Sparse(bare),"a short confirmation differs from an empty page");
+        async Task<(Frame View,bool Quiet,long Ms)> Load(Func<long,Frame> at,bool ahead=false){
+            long now=0;
+            var r=await NavigationReadiness.Observe(at(0),false,true,ahead,_=>{now+=60;return Task.FromResult(at(now) with{});},()=>{},default,()=>now,(ms,_)=>{now+=ms;return Task.CompletedTask;});
+            return (r.View,r.Quiet,now);
+        }
+        var quick=await Load(_=>done);
+        Check(quick.Quiet&&quick.Ms is >=450 and <=800,"a short confirmation is read without a long wait");
+        var late=await Load(t=>t<900?bare:done);
+        Check(late.Quiet&&late.View.Jpeg.AsSpan().SequenceEqual(done.Jpeg)&&late.Ms>=1200,"an empty page is still waited for");
+        var busy=await Load(t=>t<1500?t/60%2==0?loading:wait:done);
+        Check(busy.View.Jpeg.AsSpan().SequenceEqual(done.Jpeg),"a moving loading sign is not a finished page");
+        Check(!(await Load(_=>done,true)).Quiet,"a short page is never scrolled automatically");
+    }
 static async Task Faults(){
         Frame a=Page(0),b=Page(1),c=Page(3);
         foreach(bool robot in new[]{false,true}){
@@ -250,6 +275,7 @@ static async Task Faults(){
     }
 
     internal static async Task<int> Run(){
+        await ShortPages();
         await Faults();
         foreach(var sample in Samples()){
             foreach(bool robot in new[]{false,true}){

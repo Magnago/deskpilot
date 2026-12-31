@@ -87,7 +87,7 @@ internal sealed partial class Desktop
             }
         }
 
-        var start=Cursor.Position;
+        var start=SharedMouse.At;
         var (before,choice)=await Inspect(start);
         region=choice;
         var end=new Point(region.Right-1,region.Bottom-1);

@@ -12,10 +12,22 @@ internal sealed class TakeoverWatch(CancellationTokenSource request):IAsyncDispo
     internal bool Taken=>Volatile.Read(ref taken)!=0;
     internal bool Escape=>Volatile.Read(ref escape)!=0;
     internal Exception? Failure{get;private set;}
-    internal Task Start()=>Start(notify=>{
-        var receiver=new TakeoverMonitor(()=>notify(Desktop.EscapeHeld()),dedicatedThread:true);
-        try{receiver.Listen();return receiver;}
-        catch{receiver.Dispose();throw;}
+    // Only the keyboard ends the run. The mouse stays with the operator between steps.
+    internal bool SharesMouse{get;private set;}
+    sealed class Both(IDisposable first,IDisposable? second):IDisposable{
+        public void Dispose(){second?.Dispose();first.Dispose();}
+    }
+    // With a shared mouse only the keyboard, and a click on the badge, end the run.
+    internal Task Start(bool shareMouse=false,Action? badge=null)=>Start(notify=>{
+        SharedMouse? mouse=null;
+        if(shareMouse){
+            mouse=new SharedMouse(badge);
+            // Without the shared mouse, any movement pauses the task as in Human mode.
+            try{mouse.Listen();SharesMouse=true;}catch(System.ComponentModel.Win32Exception){mouse.Dispose();mouse=null;}
+        }
+        var receiver=new TakeoverMonitor(()=>notify(Desktop.EscapeHeld()),dedicatedThread:true,mouse:mouse==null);
+        try{receiver.Listen();return new Both(receiver,mouse);}
+        catch{mouse?.Dispose();receiver.Dispose();throw;}
     });
 
     internal Task Start(Func<Action<bool>,IDisposable> subscribe){

@@ -57,9 +57,9 @@ internal sealed partial class Desktop
         throw new InteractionChangedException("The original window did not settle in front. Return to it and ask me to continue.");
     }
     internal Task<WindowContext> Recover(WindowContext target){
-        var pointer=Cursor.Position;
+        var pointer=SharedMouse.At;
         return Settle(target,()=>{
-            if(Cursor.Position!=pointer)throw new OperatorIntervention("Pointer moved during recovery.");
+            if(SharedMouse.At!=pointer)throw new OperatorIntervention("Pointer moved during recovery.");
             if(!InFront(target.Window))return default;
             Guard(target.Window);
             return (IdentifyContext(target.Window),Frame.Rect(target.Window));
@@ -67,6 +67,8 @@ internal sealed partial class Desktop
     }
     internal async Task Activate(WindowContext ctx){
         stop.ThrowIfCancellationRequested();
+        // Windows can refuse while the operator is moving the mouse. Ask again.
+        for(int i=0;i<4&&SharedMouse.Live!=null&&ctx.Alive&&!InFront(ctx.Window)&&!Raise(ctx.Window);i++)await Task.Delay(40,stop);
         if(!ctx.Valid||!InFront(ctx.Window)&&!Raise(ctx.Window))
             throw new InteractionChangedException("The selected window is unavailable.");
         if(pace!=Pace.Robot||!InFront(ctx.Window))await Task.Delay(125,stop);
@@ -87,6 +89,13 @@ internal sealed partial class Desktop
     // Keep the capture path consistent across byte-for-byte tab and result checks.
     internal bool ConsistentSnapshots{get;set;}
     internal async Task<Frame> Look(WindowContext ctx,Rectangle? area=null,bool check=true,bool allowLive=true){
+        for(int again=0;;again++){
+            await Back(ctx);
+            try{return await LookOnce(ctx,area,check,allowLive);}
+            catch(StaleCapture)when(again<3&&Interrupted(ctx)){/* Only the picture is taken again. */}
+        }
+    }
+    async Task<Frame> LookOnce(WindowContext ctx,Rectangle? area,bool check,bool allowLive){
         Refresh(ctx);
         try{
             var start=InteractionTiming.Now;
@@ -104,7 +113,7 @@ internal sealed partial class Desktop
                 if(HybridViews&&!ConsistentSnapshots&&allowLive&&area==null&&Hidden.Length==0&&Web(ctx)){
                     var bounds=Frame.Rect(ctx.Window);
                     if(Screen.AllScreens.Any(s=>s.Bounds.IntersectsWith(bounds))&&
-                       VideoFeed.FreshFrame(ctx,bounds,stop) is {} fresh&&!InputPacing.EmptyViewport(fresh))
+                       VideoFeed.FreshFrame(ctx,bounds,stop) is {} fresh&&(!InputPacing.EmptyViewport(fresh)||InputPacing.Sparse(fresh)))
                         return (fresh,stamp,true);
                 }
                 return (Frame.Capture(ctx,area,Hidden),stamp,false);
@@ -363,7 +372,7 @@ internal sealed partial class Desktop
         Guard(ctx.Window);
         if(!ctx.Alive||!reference.SameWindow()||!Hits(ctx.Window,p))
             throw new Reobserve("Target changed before approach.");
-        var resting=Cursor.Position;
+        var resting=SharedMouse.At;
         var before=human!=null&&a.Op is "click" or "doubleClick"?await Target(ctx,p):null;
         cancel.ThrowIfCancellationRequested();
         Guard(ctx.Window);CheckPointer(resting);
@@ -373,6 +382,8 @@ internal sealed partial class Desktop
             // layout check once the complete plan has arrived.
             return new(ctx,p,before,resting,null);
         }
+        using var mouse=new SharedMouse.Hold();
+        await mouse.Take(cancel);
         await Move(ctx.Window,p,wheel:a.Op=="scroll",cancel:cancel,
             feedback:before==null?null:()=>ConfirmTarget(ctx,p,before));
         return new(ctx,p,before,p,before==null?null:Environment.TickCount64);
@@ -389,7 +400,7 @@ internal sealed partial class Desktop
         return (end,room);
     }
     async Task<(Point End,Rectangle? Room)> Aim(WindowContext ctx,Frame reference,Point p,Task<Field> hit){
-        var resting=Cursor.Position;
+        var resting=SharedMouse.At;
         async Task<Field?> Soon(Task<Field> reading){
             if(await Task.WhenAny(reading,Task.Delay(180,stop))!=reading){stop.ThrowIfCancellationRequested();return null;}
             // The caller awaits the same reading and reports its failure.
@@ -441,10 +452,13 @@ internal sealed partial class Desktop
     // Zero when Windows is set to scroll whole pages.
     internal static double TickHeight(WindowContext ctx,Frame frame)=>
         Math.Max(0,SystemInformation.MouseWheelScrollLines)*100d/3*GetDpiForWindow(ctx.Window)/96*frame.ImageSize.Height/Math.Max(1,frame.Bounds.Height);
-    internal int ReadingTicks(WindowContext ctx,Frame frame)=>human?.ReadingTicks(frame.ImageSize.Height*.82,TickHeight(ctx,frame))??5;
+    internal int ReadingTicks(WindowContext ctx,Frame frame)=>human?.ReadingTicks(frame.ImageSize.Height*.82,TickHeight(ctx,frame))??
+        // Wheel shortens this to the height of the pane that really scrolls.
+        (pace==Pace.Robot&&TickHeight(ctx,frame) is >0 and var tick?(int)Math.Clamp(frame.ImageSize.Height*.82/tick,2,10):5);
     // Set only after a verified landing and release on the original editor.
     internal int RefocusPreparation{get;private set;}
     internal async Task Pointer(WindowContext ctx,Frame reference,VisualAction a,bool liveWheel=false,bool conditional=false,FormEntry? form=null,bool finalButton=false,WordPair? wordPair=null,TransferPlan? transfer=null,ScanPair? scan=null,ApproachResult? prior=null,WheelTrail? trail=null,bool shifted=false){
+        await Back(ctx);
         RefocusPreparation=0;EditorPending=false;
         long approachStart=Environment.TickCount64;
         bool simple=pace==Pace.Robot&&Web(ctx)&&a.Op=="click"&&!conditional&&form==null&&wordPair==null&&transfer==null&&ClickEvidence?.RequiresButton!=true&&RequestedWord==null;
@@ -454,7 +468,7 @@ internal sealed partial class Desktop
         if(!Screen.AllScreens.Any(s=>s.Bounds.Contains(p)))throw new Reobserve("Point outside the screen.");
         Guard(h);
         if(!Hits(h,p))throw new Reobserve("Control is occluded.");
-        var startPoint=Cursor.Position;
+        var startPoint=SharedMouse.At;
         Field? plannedDrop=null;
         if(a.Op=="drag"&&(human!=null||pace==Pace.Robot)){
             // Bind the destination before entering the source hover state.
@@ -482,7 +496,9 @@ internal sealed partial class Desktop
         }
         Rectangle? room=null;
         if(human!=null&&hit!=null&&a.Op=="click")(p,room)=await Aim(ctx,reference,p,hit);
-        var verify=liveWheel&&a.Op=="scroll"?VerifyLive(ctx,reference,a):Look(ctx,check:false);
+        // The wheel needs the same window without a menu over it. Its picture may have changed.
+        bool plainWheel=pace==Pace.Robot&&a.Op=="scroll"&&Web(ctx)&&reference.Host==null&&reference.SameWindow()&&Popups(h).Count==0;
+        var verify=plainWheel?Task.FromResult(reference):liveWheel&&a.Op=="scroll"?VerifyLive(ctx,reference,a):Look(ctx,check:false);
         async Task Sample(){await ConfirmTarget(ctx,p,await hit!);}
         // Instant movement can paint a hover state before a pending screen
         // read. Finish that read first, then verify the live control at landing.
@@ -518,8 +534,12 @@ internal sealed partial class Desktop
             }
             if(!pane)throw new Reobserve("Target moved. Remaining commands discarded.");
         }
+        using var mouse=new SharedMouse.Hold();
         if(pace==Pace.Robot){
             Guard(h);CheckPointer(startPoint);
+            // A menu that opens on hover needs the pointer to stay.
+            await mouse.Take(stop,giveBack:a.Op!="move");
+            await Back(ctx);
             await TravelToTarget();
         }
         if(a.Op=="move"){
@@ -707,13 +727,13 @@ internal sealed partial class Desktop
     internal async Task<bool> AddressReady(WindowContext ctx,string expected){
         // Suggestions and accessibility values can lag the final SendInput event.
         // Poll only the same focused field. Never resend text or accept a partial match.
-        var pointer=Cursor.Position;
+        var pointer=SharedMouse.At;
         var focus=KeyFocus(ctx.Window);
         var start=InteractionTiming.Now;
         for(int i=0;i<3;i++){
             if(i>0)await Task.Delay(i*55,stop);
             Guard(ctx.Window);
-            if(Cursor.Position!=pointer||!ctx.Alive||focus!=KeyFocus(ctx.Window))return false;
+            if(SharedMouse.At!=pointer||!ctx.Alive||focus!=KeyFocus(ctx.Window))return false;
             if(await MatchAddress(ctx,expected)){
                 Metrics.Record("address-match",start);
                 return true;
@@ -797,13 +817,19 @@ internal sealed partial class Desktop
     internal BrowserEdit? LastBrowserEdit{get;private set;}
     internal bool TypedAddress{get;private set;}
     Field? confirmedAddress,typedField;
+    internal static bool ScrollKey(VisualAction a)=>a.Op=="key"&&a.Value?.ToLowerInvariant() is "pagedown" or "pageup" or "ctrl+home" or "ctrl+end";
     internal async Task Keyboard(WindowContext ctx,VisualAction a,Bitmap? capture,bool addressOnly=false,long? entryStart=null,bool conditional=false,FormEntry? form=null,int directLead=0,Action<EntryProof>? confirmEntry=null,WordPair? wordPair=null,TransferPlan? transfer=null){
         TextTransferNote=null;LastTransferSite=null;
         TypedAddress=false;typedField=null;LastBrowserEdit=null;
         var expectedAddress=confirmedAddress;
         confirmedAddress=null;
         var h=ctx.Window;
+        // A click elsewhere must not move the keyboard focus halfway through a text.
+        using var mouse=new SharedMouse.Hold();
+        await mouse.Take(stop,move:false);
+        await Back(ctx);
         Guard(h);
+        BeforeWheel=pace==Pace.Robot&&ScrollKey(a)&&Web(ctx)?Glimpse.Take(Frame.Rect(h)):null;
         var key=a.Value?.ToLowerInvariant();
         if(transfer!=null&&Popups(h).Count>0)throw new Handoff("A menu interrupted the text transfer.");
         if(conditional&&Popups(h).Count>0)throw new Reobserve("A popup interrupted the return to typing.");
@@ -824,7 +850,7 @@ internal sealed partial class Desktop
         }
         bool transferTab=transfer!=null&&a.Op=="key"&&key is "tab" or "shift+tab";
         if(pace==Pace.Robot&&Web(ctx)&&a.Op=="type"&&!addressOnly&&!conditional&&form==null&&transfer==null&&!AccessGate.Stuck(ctx.Pid)){
-            var resting=Cursor.Position;
+            var resting=SharedMouse.At;
             await AwaitWebEditor(h,()=>{Guard(h);CheckPointer(resting);});
         }
         var field=navigate&&RequestedWord==null&&!transferTab?null:await FocusedField();
@@ -870,7 +896,7 @@ internal sealed partial class Desktop
                 await TextShortcut(ctx,field!,focus,key!,Ready,transfer);
                 return;
             }
-            var atCommand=Cursor.Position;
+            var atCommand=SharedMouse.At;
             Func<Task>? verifyEnd=null;
             if(key=="end"&&resumeBoundary is {Insertion:not null} native&&ctx==native.Owner){
                 verifyEnd=async ()=>{
@@ -930,7 +956,7 @@ internal sealed partial class Desktop
         var value=a.Value!;
         var origin=entryOrigin;
         if(wordPair!=null){
-            wordPair.Require(ctx,focus,field,Cursor.Position);
+            wordPair.Require(ctx,focus,field,SharedMouse.At);
             if(!wordPair.Selected||RequestedWord==null||!ctx.Valid||resumeBoundary!=null)
                 throw new Handoff("Original selection unavailable. No replacement sent.");
         }
@@ -963,7 +989,7 @@ internal sealed partial class Desktop
             throw new Reobserve("This field requires plain single-line input.");
         var start=InteractionTiming.Now;
         bool separator=false;
-        var pointer=Cursor.Position;
+        var pointer=SharedMouse.At;
         int sinceBoundary=0;
         bool rebound=false;
         int typed=0;
@@ -1047,17 +1073,17 @@ internal sealed partial class Desktop
                     },stop);
                     status=await probe.WaitAsync(TimeSpan.FromMilliseconds(Math.Max(1,deadline-Environment.TickCount64)),stop);
                     CheckReady();
-                    if(pointer!=Cursor.Position)throw new OperatorIntervention("Pointer moved during input verification.");
+                    if(pointer!=SharedMouse.At)throw new OperatorIntervention("Pointer moved during input verification.");
                     // Accessibility sometimes trails SendInput by a frame. Only
                     // observe an intact shorter prefix. Never resend a character.
                 }while(status==EntryStatus.Pending&&!held&&Environment.TickCount64<deadline);
             }catch(TimeoutException){status=EntryStatus.Lost;}
             finally{burst?.Checked(checkStart,InteractionTiming.Now);}
             CheckReady();
-            if(pointer!=Cursor.Position)throw new OperatorIntervention("Pointer moved during input verification.");
+            if(pointer!=SharedMouse.At)throw new OperatorIntervention("Pointer moved during input verification.");
             if(first){
                 if(wordPair!=null){
-                    wordPair.ConfirmFirst(ctx,KeyFocus(h),field,Cursor.Position,status);
+                    wordPair.ConfirmFirst(ctx,KeyFocus(h),field,SharedMouse.At,status);
                     if(!ctx.Valid||Popups(h).Count>0)throw new Handoff("Editor changed before replacement.");
                 }
                 empty=range==null&&status==EntryStatus.Empty;
@@ -1076,7 +1102,7 @@ internal sealed partial class Desktop
                     var before=field;
                     var next=await Task.Run(()=>ReplacementEditor(h,before,value[..count]),stop).WaitAsync(TimeSpan.FromSeconds(1),stop);
                     CheckReady();
-                    if(pointer!=Cursor.Position)throw new OperatorIntervention("Pointer moved during input verification.");
+                    if(pointer!=SharedMouse.At)throw new OperatorIntervention("Pointer moved during input verification.");
                     if(next!=null){field=next;adopted=true;return;}
                     await Task.Delay(30,stop);
                 }while(Environment.TickCount64<until);
@@ -1137,7 +1163,7 @@ internal sealed partial class Desktop
             while(typed<value.Length){
                 char c=value[typed];
                 Guard(h);
-                if(pointer!=Cursor.Position)throw new OperatorIntervention("Pointer moved during typing.");
+                if(pointer!=SharedMouse.At)throw new OperatorIntervention("Pointer moved during typing.");
                 if(typed==0&&origin!=null&&(!ctx.Valid||KeyFocus(h)!=focus))
                     throw new Handoff(FocusCheckpoint.Changed);
                 if(wordPair!=null&&(KeyFocus(h)!=focus||typed==0&&!ctx.Valid))
@@ -1154,7 +1180,7 @@ internal sealed partial class Desktop
                         throw new Reobserve("Editor identity changed. Check partial input.");
                     if(!SameEditorRegion(field.Area,same.Area,Rectangle.Empty))
                         throw new Reobserve("Editor region changed. Check partial input.");
-                    if(!updated.Alive||pointer!=Cursor.Position)
+                    if(!updated.Alive||pointer!=SharedMouse.At)
                         throw new Reobserve("Editor still changing. Check partial input.");
                     ctx=updated;
                 }
@@ -1229,7 +1255,7 @@ internal sealed partial class Desktop
                         (correction==null||typed+sequence.Count<=correction.At)){
                         await Roll(sequence,()=>{
                             Ready();
-                            if(Cursor.Position!=pointer)throw new OperatorIntervention("Pointer moved during entry.");
+                            if(SharedMouse.At!=pointer)throw new OperatorIntervention("Pointer moved during entry.");
                             if(!ctx.Valid||KeyLayout.Of(focus)!=layout||KeyLayout.CapsLock!=caps)
                                 throw new Reobserve("Layout or editor changed. Check partial text.");
                         },offset=>CheckEntry(typed+offset,held:true));
@@ -1243,7 +1269,7 @@ internal sealed partial class Desktop
                         var sent=await TypeMapped(value,typed,stroke,gap,hold,layout,caps,
                             exactField&&ctx.Valid&&!recovered,own=>{
                                 Guard(h,own:own);
-                                if(pointer!=Cursor.Position)throw new OperatorIntervention("Pointer moved during typing.");
+                                if(pointer!=SharedMouse.At)throw new OperatorIntervention("Pointer moved during typing.");
                                 if(KeyFocus(h)!=focus||!ctx.Alive||own.Length>0&&!ctx.Valid)
                                     throw new Reobserve($"Typing destination changed after {typed} characters. Inspect partial input.");
                             },offset=>CheckEntry(typed+offset,held:true,shifted:true),

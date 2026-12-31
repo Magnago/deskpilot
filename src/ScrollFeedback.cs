@@ -6,7 +6,11 @@ internal sealed partial class Desktop
 {
     internal bool VisualReading{get;init;}
     internal bool RobotReading{get;init;}
+    // Set while screens are gathered without the model, so that none is passed over.
+    internal bool OneViewOnly{get;set;}
     internal int WheelSent{get;private set;}
+    // The page just before the last wheel turn, for telling when it has come to rest.
+    internal Glimpse? BeforeWheel{get;private set;}
     internal string? WheelStop{get;private set;}
     internal int UnconfirmedScrolls{get;private set;}
     internal const string NoPaneMovement="No pane movement confirmed. Inspect before scrolling further.";
@@ -164,15 +168,27 @@ internal sealed partial class Desktop
     }
     async Task Wheel(WindowContext ctx,Point p,int amount,ScanPair? scan,Frame reference,WheelTrail? trail){
         WheelSent=0;WheelStop=null;GlideSeconds=0;
-        bool inspect=human?.Behavior?.InspectScroll==true||pace==Pace.Robot&&RobotReading;
+        BeforeWheel=pace==Pace.Robot&&Web(ctx)?Glimpse.Take(Frame.Rect(ctx.Window)):null;
+        bool inspect=human?.Behavior?.InspectScroll==true||pace==Pace.Robot&&(RobotReading||OneViewOnly);
         var probe=inspect?ReadPaneWithin(ctx,p):null;
         if(human!=null)await Task.Delay(human.BeforeScroll(),stop);
         var pane=probe!=null?await probe:null;
+        // A browser pane of known height takes one turn of the wheel, always less than the
+        // pane itself, so that no line is skipped. The next picture shows the result.
+        if(pace==Pace.Robot&&scan==null&&trail==null&&Web(ctx)&&pane is {ViewSize:>0 and <100} known){
+            int direction=Math.Sign(amount);
+            if(known.AtEdge(direction)){WheelStop="Already at this edge. Check the active pane before scrolling again.";return;}
+            amount=direction*Math.Min(Math.Abs(amount),OneView(known.Bounds.Height,GetDpiForWindow(ctx.Window)/96d,SystemInformation.MouseWheelScrollLines));
+            Check(ctx,p);
+            Send(new Input{MouseFlags=0x800,Wheel=amount*120});
+            WheelSent=amount;
+            return;
+        }
         bool unmeasured=inspect&&Math.Abs(amount)>1&&pane is not {ViewSize:>0 and <100};
         var focus=scan==null&&!unmeasured?0:KeyFocus(ctx.Window);
         bool Ready(){
             Check(ctx,p);
-            return ctx.Valid&&Cursor.Position==p&&focus!=0&&KeyFocus(ctx.Window)==focus&&
+            return ctx.Valid&&SharedMouse.At==p&&focus!=0&&KeyFocus(ctx.Window)==focus&&
                 Hidden.Length==0&&!AccessGate.Stuck(ctx.Pid)&&Popups(ctx.Window).Count==0;
         }
         bool VisualReady()=>Ready()&&reference.SameWindow();
@@ -214,6 +230,11 @@ internal sealed partial class Desktop
         GlideSeconds=(glide?.SpentMs??0)/1000;
         trail?.Finish(WheelSent);
         if(single)WheelStop??="No reliable scroll extent. Inspect the current view.";
+    }
+    // Wheel steps that keep at least 88 pixels, or 15 percent, of the last view on screen.
+    internal static int OneView(double height,double scale,int lines){
+        double tick=Math.Max(1,lines<=0?3:lines)*100d/3*scale;
+        return (int)Math.Clamp(Math.Floor(Math.Min(height*.85,height-88*scale)/tick),1,10);
     }
     // Robot has no artificial timer. A single combined delta is interpreted
     // as a single line step by some controls. Use individual events only

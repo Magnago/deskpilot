@@ -400,6 +400,15 @@ static class Checks
         DraftCorrectionChecks.Run().GetAwaiter().GetResult();
         Check(Valid("""[{"op":"click","x":120,"y":79,"readAhead":true}]"""),"paired browser click");
         Check(Valid("""[{"op":"key","value":"enter","readAhead":true}]"""),"paired browser address");
+        foreach(var (sent,more) in new[]{("""[{"op":"scroll","x":5,"y":6,"amount":-6,"readAhead":true}]""",true),
+            ("""[{"op":"click","x":5,"y":6,"readAhead":true},{"op":"scroll","x":5,"y":6,"amount":-6}]""",false),
+            ("""[{"op":"type","value":"words","readAhead":true}]""",false)}){
+            var tidy=VisualAction.Tidy(sent,false,out bool wants);
+            Check(!Valid(sent)&&Valid(tidy)&&wants==more&&!tidy.Contains("readAhead"),"a misplaced reading hint does not cost a decision");
+        }
+        foreach(string kept in new[]{"""[{"op":"click","x":5,"y":6,"readAhead":true}]""","""[{"op":"key","value":"enter","readAhead":true}]""","""[{"op":"scroll","x":5,"y":6,"amount":-60,"readAhead":true}]""","""[{"op":"shell","value":"a","readAhead":true}]""","nonsense \"readAhead\""})
+            Check(Valid(VisualAction.Tidy(kept,false,out _))==Valid(kept.Contains("-60")?"[]":kept),"other rules stay as strict");
+        Check(VisualAction.Shape("""[{"op":"type","value":"private words","colour":1}]""")=="1: type(colour)","the log names the form of a reply, never its content");
         Check(!Valid("""[{"op":"type","value":"words","readAhead":true}]"""),"never read ahead on arbitrary text");
         Check(!Valid("""[{"op":"click","x":120,"y":79,"readAhead":true},{"op":"see"}]"""),"read ahead only at navigation boundary");
         Check(InputPacing.AddressSequence(Launch("https://example.org"),1),"group ordinary navigation");
@@ -654,6 +663,7 @@ static class Checks
         TakeoverTrial.Rules();
         WriteTrial.Rules();
         EffortChecks.Run();
+        Task.Run(SharedMouseChecks.Run).GetAwaiter().GetResult();
         CaptureChecks();
         RecoveryChecks();
         var review=new ResultReview();

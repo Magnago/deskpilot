@@ -139,7 +139,8 @@ internal sealed record VisualAction(string Op,string? Value=null,int? X=null,int
     enter of an HTTPS navigation. This requests a top view and one more view via a wheel scroll together.
     Use it proactively to read below the fold. Omit for forms, precise positioning or specific scroll requests.
     On a scroll, readAhead is allowed only when comparisonGuidance is present and only for that turn.
-    With pairedViews the first image is earlier evidence, the last is current. Only target the last image.
+    With pairedViews the images are consecutive screens in reading order. All count as evidence, the last
+    is current. Only target the last image. Further screens may be added by themselves after a full scroll.
     For long pages prefer Find or a relevant anchor. For a full screen scroll, use 6-8 wheel ticks
     over the correct pane in one command. Use small amounts for fine adjustment. The executor
     cuts a batch short on a new window, major layout change or uncertain focus. Trust only executed receipts.
@@ -224,6 +225,40 @@ internal sealed record VisualAction(string Op,string? Value=null,int? X=null,int
         if(batch.Any(a=>a.Op=="visit")&&batch is not ([{Op:"visit"}] or [{Op:"open"},{Op:"visit"}]))throw new JsonException();
         if(batch.Length==2&&batch[1].Op=="visit"&&AppSpec.ByName(batch[0].Value)?.IsBrowser!=true)throw new JsonException();
         return batch;
+    }
+    // readAhead only asks for one more look. Where it does not apply it is dropped, so that
+    // a whole decision is not lost over it. Every other rule of the reply stays as strict.
+    internal static string Tidy(string raw,bool comparisonScroll,out bool moreScreens){
+        moreScreens=false;
+        if(raw.Length>14000||!raw.Contains("\"readAhead\"",StringComparison.Ordinal))return raw;
+        try{
+            if(System.Text.Json.Nodes.JsonNode.Parse(raw) is not System.Text.Json.Nodes.JsonArray batch)return raw;
+            bool changed=false;
+            for(int i=0;i<batch.Count;i++){
+                if(batch[i] is not System.Text.Json.Nodes.JsonObject step||step["readAhead"] is not {} hint||hint.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False))continue;
+                string? op=step["op"]?.GetValueKind()==JsonValueKind.String?(string?)step["op"]:null;
+                bool last=i==batch.Count-1;
+                bool fits=last&&(op is "click" or "visit"||op=="scroll"&&comparisonScroll&&batch.Count==1||
+                    op=="key"&&step["value"]?.GetValueKind()==JsonValueKind.String&&(string?)step["value"]=="enter");
+                if(fits)continue;
+                moreScreens|=last&&op=="scroll"&&hint.GetValueKind()==JsonValueKind.True;
+                step.Remove("readAhead");changed=true;
+            }
+            return changed?batch.ToJsonString():raw;
+        }catch(Exception e)when(e is JsonException or ArgumentException or InvalidOperationException){return raw;}
+    }
+    // Command names and property names only, for the activity log. Never the content.
+    internal static string Shape(string raw){
+        try{
+            using var data=JsonDocument.Parse(raw);
+            if(data.RootElement.ValueKind!=JsonValueKind.Array)return data.RootElement.ValueKind.ToString();
+            string Step(JsonElement e)=>e.ValueKind!=JsonValueKind.Object?e.ValueKind.ToString():
+                (e.TryGetProperty("op",out var op)&&op.ValueKind==JsonValueKind.String&&op.GetString() is {Length:<=12} name&&name.All(char.IsAsciiLetter)?name:"?")+
+                (e.TryGetProperty("amount",out var n)&&n.ValueKind==JsonValueKind.Number?" "+n.GetRawText():"")+
+                (e.TryGetProperty("value",out var v)&&v.ValueKind==JsonValueKind.String&&op.ValueKind==JsonValueKind.String&&op.GetString()=="key"&&v.GetString() is {Length:<=16} key?" "+key:"")+
+                "("+string.Join(",",e.EnumerateObject().Select(p=>p.Name).Where(p=>p.Length<=14&&p is not ("op" or "x" or "y" or "value" or "amount")).Take(6))+")";
+            return data.RootElement.GetArrayLength()+": "+string.Join(" ",data.RootElement.EnumerateArray().Take(10).Select(Step));
+        }catch(JsonException){return $"not one JSON array / {raw.Length} characters / array inside {(raw.Contains("[{")?"yes":"no")}";}
     }
     internal static VisualAction[] ExpandVisit(VisualAction[] actions,bool browser){
         if(actions[^1].Op!="visit")return actions;

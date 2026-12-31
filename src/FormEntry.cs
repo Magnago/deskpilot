@@ -70,7 +70,7 @@ internal sealed partial class Desktop
     internal async Task<FormEntry?> BindForm(WindowContext ctx,Frame frame,VisualAction[] plan){
         if(!Web(ctx)||!FormSequence(plan)||resumeBoundary!=null||!ctx.Valid||AccessGate.Stuck(ctx.Pid)||
            !plan[0].Fits(frame)||!plan[2].Fits(frame))return null;
-        var start=Cursor.Position;
+        var start=SharedMouse.At;
         var a=Locate(frame,plan[0].X!.Value,plan[0].Y!.Value);
         var b=Locate(frame,plan[2].X!.Value,plan[2].Y!.Value);
         Guard(ctx.Window);
@@ -88,7 +88,7 @@ internal sealed partial class Desktop
     async Task VerifyForm(WindowContext ctx,FormEntry form,bool filled){
         var start=InteractionTiming.Now;
         Guard(ctx.Window);
-        var pointer=Cursor.Position;
+        var pointer=SharedMouse.At;
         bool valid=false;
         if(ctx==form.Owner&&ctx.Valid&&!AccessGate.Stuck(ctx.Pid)&&Popups(ctx.Window).Count==0){
             try{

@@ -7,6 +7,13 @@
   "goal": "Fill in this registration: first name Maya, last name Tran, organization Birch Lab, street address 48 Cedar Lane, city Halifax, province Nova Scotia, postal code B3H 1A1, 3 people, afternoon session, vegetarian lunch, no parking, notes: Ground floor seats please. Send it once and tell me the reference shown."
  },
  {
+  "id": "article",
+  "kind": "Reading a long page",
+  "start": "http://127.0.0.1:8765/article",
+  "host": "127.0.0.1",
+  "goal": "Read this whole article from top to bottom, without using Find. Then tell me who the first keeper was, the year the bell was replaced, how high the tower stood after the repair, and who signed the final entry."
+ },
+ {
   "id": "panes",
   "kind": "Several scrolling areas",
   "start": "http://127.0.0.1:8765/panes",

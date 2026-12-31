@@ -29,7 +29,7 @@ internal static class InputPacing
         long stable=sentAt;
         while(Environment.TickCount64-sentAt<1950){
             stop.ThrowIfCancellationRequested();
-            if(Cursor.Position!=pointer)throw new OperatorIntervention("Click interrupted.");
+            if(SharedMouse.At!=pointer)throw new OperatorIntervention("Click interrupted.");
             var current=Desktop.Refresh(original);
             long now=Environment.TickCount64;
             if(current!=last){stable=now;last=current;}
@@ -159,6 +159,20 @@ internal static class InputPacing
             }
         return samples>0&&different<samples*.009;
     }
+    // A plain page with a heading and one line, such as a confirmation, is not an empty one.
+    // Looks closely below the browser's own bars. A bare canvas has nothing there at all.
+    internal static bool Sparse(Frame frame){
+        using var data=new MemoryStream(frame.Jpeg);
+        using var bitmap=new Bitmap(data);
+        var reference=bitmap.GetPixel(bitmap.Width/2,bitmap.Height/2);
+        int drawn=0;
+        for(int y=bitmap.Height*18/100;y<bitmap.Height*95/100;y+=4)
+            for(int x=bitmap.Width*3/100;x<bitmap.Width*95/100;x+=4){
+                var p=bitmap.GetPixel(x,y);
+                if(Math.Abs(p.R-reference.R)+Math.Abs(p.G-reference.G)+Math.Abs(p.B-reference.B)>90&&++drawn>=60)return true;
+            }
+        return false;
+    }
     internal static bool FragmentBefore(VisualAction[] batch,int index)=>index>0&&index<batch.Length&&
         AddressCommit(batch[index-1],batch[index])&&Uri.TryCreate(batch[index-1].Value,UriKind.Absolute,out var url)&&
         url.Scheme is ("http" or "https")&&url.Fragment.Length>1;
@@ -168,7 +182,7 @@ internal static class InputPacing
         long until=Environment.TickCount64+1930;
         do{
             stop.ThrowIfCancellationRequested();
-            if(!Desktop.InFront(owner.Window)||Cursor.Position!=pointer)
+            if(!Desktop.InFront(owner.Window)||SharedMouse.At!=pointer)
                 throw new InteractionChangedException("Navigation interrupted.");
             var current=Desktop.Refresh(owner);
             if(current!=owner||!before.SameWindow())return;
@@ -182,7 +196,7 @@ internal static class InputPacing
         long stable=0;
         while(Environment.TickCount64-sentAt<1930){
             stop.ThrowIfCancellationRequested();
-            if(!Desktop.InFront(original.Window)||Cursor.Position!=pointer)
+            if(!Desktop.InFront(original.Window)||SharedMouse.At!=pointer)
                 throw new InteractionChangedException("Navigation interrupted. Check the active window.");
             var current=Desktop.Refresh(original);
             long now=Environment.TickCount64;

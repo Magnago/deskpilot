@@ -109,13 +109,15 @@ internal static class ScrollRest
 {
     // Browsers glide after a wheel turn. A picture taken during the glide shows
     // controls where they will not be a moment later. Two equal looks end it.
-    internal static async Task<bool> Wait(Func<Task<byte[]>> look,Func<long> clock,CancellationToken stop,int limit=900){
-        long until=clock()+limit;
+    internal static async Task<bool> Wait(Func<Task<byte[]>> look,Func<long> clock,CancellationToken stop,int limit=900,byte[]? before=null){
+        long began=clock(),until=began+limit;
         var last=await look();
         while(clock()<until){
             await Task.Delay(35,stop);
             var next=await look();
-            if(Frame.Similar(last,next,maxChanged:.012))return true;
+            // Two equal pictures taken before the page reacts prove nothing.
+            if(Frame.Similar(last,next,maxChanged:.012)&&
+               (before==null||clock()-began>=320||!Frame.Similar(before,next,maxChanged:.012)))return true;
             last=next;
         }
         return false;

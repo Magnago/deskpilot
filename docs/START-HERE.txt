@@ -1,12 +1,12 @@
-DeskPilot 8.10.0 preview 116 | Academic robotics build for Windows x64
+DeskPilot 8.10.0 preview 117 | Academic robotics build for Windows x64
 
 Settings has two main choices, Mode and Model. Robot is the default and
 skips simulated delays. Human uses a natural pace and a time estimate.
 Both start with automatic actions and window selection. Esc stops a run.
+In Robot the mouse stays yours while it works. Typing pauses a run.
 Click the bar from your chosen app. Its images may be sent to the model.
 
-The Model dropdown offers Terra Medium, Haiku Medium, Terra Low and
-Haiku API. Terra Medium defaults to Fast, which may use more allowance.
+The Model dropdown offers Terra Medium, Haiku Medium and Haiku API. Terra Medium defaults to Fast, which may use more allowance.
 To change models after starting a session, end that session first.
 
 Advanced contains inference, live vision, the 60-minute default limit,

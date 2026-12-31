@@ -221,6 +221,27 @@ internal static class CaptureTrials
             Check(Task.Run(()=>ScrollRest.Wait(()=>Task.FromResult(frames[look++]),()=>look*100,default)).GetAwaiter().GetResult()&&look==4,"picture is taken only after a scroll comes to rest");
             look=0;
             Check(!Task.Run(()=>ScrollRest.Wait(()=>Task.FromResult(Bars(look++%2*30)),()=>look*100,default)).GetAwaiter().GetResult()&&look<=10,"a moving page has a time limit");
+            look=0;frames=[Bars(0),Bars(0),Bars(-25),Bars(-40),Bars(-40)];
+            Check(Task.Run(()=>ScrollRest.Wait(()=>Task.FromResult(frames[look++]),()=>look*50,default,before:Bars(0))).GetAwaiter().GetResult()&&look==5,"a page that has not reacted yet is not taken for a finished scroll");
+            look=0;
+            Check(Task.Run(()=>ScrollRest.Wait(()=>{look++;return Task.FromResult(Bars(0));},()=>look*50,default,before:Bars(0))).GetAwaiter().GetResult()&&look<=9,"a page at its end does not wait long");
+            {
+                var area=new Rectangle(0,0,600,600);
+                Glimpse View(int shift)=>new(area,[..Enumerable.Range(0,10000).Select(i=>(byte)((i/100+shift)%9<4?20:230))]);
+                long ended=0;
+                bool? Settle(int[] shifts){
+                    int at=0;long now=0;
+                    return Task.Run(()=>View(0).Rest(()=>{now+=20;return View(shifts[Math.Min(at++,shifts.Length-1)]);},()=>now,default)).GetAwaiter().GetResult() is var done&&(ended=now)>=0?done:null;
+                }
+                Check(Settle([0,0,0,1,2,3,3])==true&&ended is >=170 and <=240,"a glide is over only after the page moved and then stayed still");
+                Check(Settle([0])==true&&ended is >=320 and <=360,"no movement is accepted only after a pause");
+                Check(Settle([..Enumerable.Range(0,99)])==false,"endless movement has a time limit");
+                Check(Task.Run(()=>View(0).Rest(()=>null,()=>0,default)).GetAwaiter().GetResult()==null,"an unreadable screen falls back to full pictures");
+            }
+            foreach(double height in new[]{120d,300,640,900,1400})foreach(double scale in new[]{1,1.25,1.5,2}){
+                int ticks=Desktop.OneView(height*scale,scale,3);
+                Check(ticks is >=1 and <=10&&(ticks==1||ticks*100*scale<=height*scale-88*scale+.01),"one scroll step never skips lines");
+            }
         }
         Check(PageShift.Find(Page(0),Page(90),400,262)==90&&PageShift.Find(Page(0),Page(-60),400,262)==-60&&PageShift.Find(Page(0),Page(0),400,262)==0,"follow one shifted target");
         Check(PageShift.Find(Page(0),Page(0,twice:true),400,262)==null&&PageShift.Find(Page(0,flat:true),Page(0,flat:true),400,262)==null&&
@@ -253,7 +274,8 @@ internal static class CaptureTrials
             !Desktop.Replaces(box,richer with{Edit=false},"L","L")&&!Desktop.Replaces(box,richer with{Area=new(10,300,200,30)},"L","L"),
             "continue only in a same-place public editor holding exactly the sent prefix");
         Check(Workspace.PauseReason(true,new InvalidOperationException()).Contains("mouse or keyboard")&&
-            Workspace.PauseReason(false,new OperatorIntervention("Lost focus."))=="Lost focus.","pause names its cause");
+            Workspace.PauseReason(false,new OperatorIntervention("Lost focus."))=="Lost focus."&&
+            !Workspace.PauseReason(true,new InvalidOperationException(),true).Contains("mouse"),"pause names its cause");
     }
     // Compare the actual instructions and parser from each installed release.
     // Instructions is const, so a normal reference would inline the new prompt in both arms.

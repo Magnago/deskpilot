@@ -178,6 +178,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
     readonly Queue<string> history=new();
     readonly List<string> receipts=[];
     WindowContext? current;
+    internal bool HasWindow=>current!=null;
     (WindowContext Source, Rectangle Bounds, Cue Note)? guide;
     bool imageConsumed,imageConfirmed;
     internal CaptureResults Screenshots{get;}=new();
@@ -221,6 +222,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
         var previousView=lastShared;
         lastShared=null;
         bool robot=pace==Pace.Robot;
+        bool fullRead=robot&&(SessionBehavior.Classify(request)==AttentionTask.Study||SessionBehavior.DocumentRead(request));
         var links=robot?new PageLinks():null;
         var behavior=pace==Pace.Humanized?Behavior:null;
         // The forecast accompanies Human mode. Without a target, the work sets the pace.
@@ -315,7 +317,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
         Bitmap? clip=null;
         bool delivered=imageConsumed;
         bool requireImage=auto&&!observeOnly&&permitScreen&&delivery.Target!=CaptureTarget.None;
-        var pointer=Cursor.Position;
+        var pointer=SharedMouse.At;
         bool recover=false,handback=false,ours=false,restarted=false,sendCatalog=true;
         var known=Desktop.OpenWindows();
         long first=-1;
@@ -341,12 +343,32 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
         async Task Release(){
             if(feed!=null){await feed.DisposeAsync();feed=null;}
         }
-        async Task RestAfterScroll(WindowContext owner){
+        // Extra screens to gather before the next decision, and scrolls down in a row so far.
+        int readMore=0,readRun=0;
+        Point? scrolledAt=null;
+        // Screens already read for the coming decision. An interruption does not lose them.
+        List<Frame> earlier=[];
+        WindowContext? earlierOwner=null;
+        desktop.Return=ctx=>desktop.Reclaim(ctx,known);
+        // Until the task has a window, it does not matter which one the operator is using.
+        void AnyWindow(){if(active==null&&SharedMouse.Live!=null)operatorWindow=Desktop.Front();}
+        async Task RestAfterScroll(WindowContext owner,Frame? before=null){
+            // The next picture brings the window back first.
+            if(desktop.Interrupted(owner))return;
             var began=InteractionTiming.Now;
+            if(desktop.BeforeWheel is {} start){
+                var view=Frame.Rect(owner.Window);
+                bool? rested=await start.Rest(()=>{
+                    if(desktop.Interrupted(owner))return null;
+                    if(SharedMouse.At!=pointer||!Desktop.InFront(owner.Window))throw new InteractionChangedException("Interrupted while scrolling.");
+                    return Frame.Rect(owner.Window)==view?Glimpse.Take(view):null;
+                },()=>Environment.TickCount64,ct);
+                if(rested!=null||desktop.Interrupted(owner)){desktop.Metrics.Record("scroll-rest",began);return;}
+            }
             await ScrollRest.Wait(async()=>{
-                if(Cursor.Position!=pointer||!Desktop.InFront(owner.Window))throw new InteractionChangedException("Interrupted while scrolling.");
+                if(SharedMouse.At!=pointer||!Desktop.InFront(owner.Window))throw new InteractionChangedException("Interrupted while scrolling.");
                 return (await desktop.Look(Desktop.Refresh(owner),check:false)).Jpeg;
-            },()=>Environment.TickCount64,ct);
+            },()=>Environment.TickCount64,ct,before:before?.Jpeg);
             desktop.Metrics.Record("scroll-rest",began);
         }
         async Task<string> ReportLimit(string reason){
@@ -423,6 +445,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                 try{
                     // Recovery runs inside the guarded loop so that a second
                     // interruption is handled the same way as the first.
+                    if(await desktop.Reclaim(active,known))log("Back to the task window");
                     if(handback){
                         handback=false;recover=false;
                         if(active==null)throw new OperatorIntervention("The task lost focus before selecting a window.");
@@ -440,7 +463,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                         }
                         active=await desktop.Recover(active);
                         Bind(active);operatorWindow=active.Window;
-                        pointer=Cursor.Position;
+                        pointer=SharedMouse.At;
                     }
                     Activity="Checking";
                     review.BeginObservation(active);
@@ -474,7 +497,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                             var signal=feed?.NavigationSignal(frame);
                             var started=InteractionTiming.Now;
                             void GuardForm(){
-                                if(Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)||!active.Valid||
+                                if(SharedMouse.At!=pointer||!Desktop.InFront(operatorWindow)||!active.Valid||
                                    desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid))
                                     throw new Handoff("Form observation interrupted. Inspect the original result.");
                             }
@@ -489,7 +512,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                            !entryCheck.Binding.CanReview(active,frame,[frame.Jpeg],
                                desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid))){
                             await entryCheck.Settle(ct);
-                            if(Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)||!active.Valid)
+                            if(SharedMouse.At!=pointer||!Desktop.InFront(operatorWindow)||!active.Valid)
                                 throw new Handoff("Input interrupted during entry review. Inspect the current result.");
                             frame=await desktop.Look(active);
                             desktop.Metrics.Record("entry-repaint",start);
@@ -503,7 +526,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                                 feed?.NavigationSignal(frame):null;
                             var settledPage=await NavigationReadiness.ObserveWithMotion(frame,fragment,robot,readTarget!=null,
                                 share=>desktop.Look(destination,check:share),()=>{
-                                    if(Cursor.Position!=pointer||!Desktop.InFront(destination.Window))
+                                    if(SharedMouse.At!=pointer||!Desktop.InFront(destination.Window))
                                         throw new InteractionChangedException("Navigation interrupted before planning.");
                                     if(!destination.Alive)throw new StaleCapture("Navigation window changed.");
                                 },ct,motion:pulse==null?null:pulse.Wait);
@@ -520,21 +543,28 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                         // Only execute once on the same foreground owner, with fresh evidence
                         // before and after. Never carry it through recovery or to another window.
                         bool eligibleBrowser=timedReading==null&&auto&&entryCheck==null&&!review.Disputed&&active.App?.IsBrowser==true;
-                        if(readTarget!=null&&InputPacing.ReadNext(Desktop.SameOwner(readTarget,active),eligibleBrowser,
+                        int extra=readMore;readMore=0;
+                        if(earlier.Count>0&&(!robot||earlierOwner==null||!Desktop.SameOwner(earlierOwner,active)||!earlier[^1].SameWindow()||reuse||detail!=null||comparison!=null))earlier.Clear();
+                        if(earlier.Count>0&&Frame.Similar(earlier[^1].Jpeg,frame.Jpeg,maxChanged:.008))earlier.RemoveAt(earlier.Count-1);
+                        if(earlier.Count>0)priorViewport=earlier[0];
+                        if(readTarget!=null&&comparison==null&&InputPacing.ReadNext(Desktop.SameOwner(readTarget,active),eligibleBrowser,
                            observeOnly,permitScreen,frame.SameWindow()&&!reuse&&
                            !sameAsPrevious&&detail==null&&!InputPacing.EmptyViewport(frame),fragment,executed)){
                             ct.ThrowIfCancellationRequested();
-                            if(Cursor.Position!=pointer)throw new OperatorIntervention("Interrupted before reading ahead.");
-                            var at=await desktop.ReadingPoint(active,frame);
+                            if(SharedMouse.At!=pointer)throw new OperatorIntervention("Interrupted before reading ahead.");
+                            // Continue in the pane the model chose, not simply in the middle.
+                            var at=robot&&scrolledAt is {} place?place:await desktop.ReadingPoint(active,frame);
                             int ticks=desktop.ReadingTicks(active,frame);
                             async Task<Frame> Read(Frame view,int amount,string purpose){
-                                if(Cursor.Position!=pointer)throw new OperatorIntervention("Interrupted before reading ahead.");
+                                if(SharedMouse.At!=pointer)throw new OperatorIntervention("Interrupted before reading ahead.");
                                 Activity="Scrolling";
                                 var wheel=new VisualAction("scroll",X:at.X,Y:at.Y,Amount:amount);
                                 forecast?.BeginAction(wheel);
                                 var sent=InteractionTiming.Now;
-                                await desktop.Pointer(active,view,wheel,video==VideoMode.Hybrid);
-                                pointer=Cursor.Position;
+                                desktop.OneViewOnly=robot;
+                                try{await desktop.Pointer(active,view,wheel,video==VideoMode.Hybrid);}
+                                finally{desktop.OneViewOnly=false;}
+                                pointer=SharedMouse.At;
                                 amount=desktop.WheelSent;
                                 wheel=wheel with{Amount=amount};
                                 if(desktop.WheelStop!=null)Receipt(desktop.WheelStop);
@@ -546,10 +576,11 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                                 Receipt($"{executed} / scroll {amount} ticks {purpose} / {clock.Elapsed.TotalSeconds:F2} s");
                                 await InputPacing.Transition(pace,human,wheel,null,Environment.TickCount64,null,ct);
                                 if(pace is Pace.Quick or Pace.Balanced)await Task.Delay(95,ct);
-                                if(robot)await RestAfterScroll(active);
+                                if(robot&&amount!=0)await RestAfterScroll(active,view);
                                 desktop.Metrics.Record("wheel-ready",sent);
                                 return await desktop.Look(active);
                             }
+                            if(robot){earlier.Add(frame);earlierOwner=active;}
                             var second=await Read(frame,-ticks,"for paired reading");
                             ticks=Math.Abs(desktop.WheelSent);
                             // One small step back, only when the two views show that lines between them were skipped.
@@ -557,8 +588,19 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                                ScrollShift.Measure(frame,second,ticks*Desktop.TickHeight(active,frame)) is {} moved&&ScrollShift.Back(moved,ticks) is >0 and var back)
                                 second=await Read(second,back,"back to skipped lines");
                             human?.Page();
-                            if(!Frame.Similar(frame.Jpeg,second.Jpeg,maxChanged:.008))priorViewport=frame;
+                            if(!Frame.Similar(frame.Jpeg,second.Jpeg,maxChanged:.008))priorViewport=robot?earlier[0]:frame;
+                            else if(robot)earlier.RemoveAt(earlier.Count-1);
                             frame=second;
+                            // Robot gathers several screens for one decision while the page keeps moving.
+                            while(robot&&--extra>0&&earlier.Count is >0 and <7&&desktop.WheelStop==null&&executed<RecoveryBudget.Actions&&
+                                  frame.SameWindow()&&desktop.Hidden.Length==0&&!AccessGate.Stuck(active.Pid)){
+                                earlier.Add(frame);
+                                var next=await Read(frame,-desktop.ReadingTicks(active,frame),"for continued reading");
+                                bool same=desktop.WheelSent==0||Frame.Similar(frame.Jpeg,next.Jpeg,maxChanged:.008);
+                                if(same)earlier.RemoveAt(earlier.Count-1);
+                                frame=next;
+                                if(same)break;
+                            }
                         }
                         desktop.Metrics.Record("see",start);
                         if(feed==null||!Desktop.SameOwner(active,feedTarget)||feedBounds!=(frame.Host??frame.Bounds)){
@@ -579,8 +621,8 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                         if(priorViewport!=null){
                             if(!priorViewport.SameWindow()||!active.Alive)
                                 throw new StaleCapture("Window changed during paired reading.");
-                            images=[priorViewport.Jpeg,frame.Jpeg];
-                            log("Paired reading / two full views");
+                            images=earlier.Count>0?[..earlier.Select(v=>v.Jpeg),frame.Jpeg]:[priorViewport.Jpeg,frame.Jpeg];
+                            log(images.Length==2?"Paired reading / two full views":$"Continued reading / {images.Length} full views");
                         }
                         if(detail!=null&&frame.Bounds.Contains(detail.Bounds)&&detail.Handle==frame.Handle&&detail.Pid==frame.Pid&&Desktop.SameOwner(active,detailContext))
                             images=[detail.Jpeg,frame.Jpeg];
@@ -620,7 +662,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                     review.RequireOwner(active);
                     var shownOwner=active;
                     if(entryCheck!=null&&(active!=entryCheck.Binding.Proof.Owner||frame==null||
-                       Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)))
+                       SharedMouse.At!=pointer||!Desktop.InFront(operatorWindow)))
                         throw new Handoff("The original editor is no longer visible. Inspect the typed text.");
                     if(entryReview!=null&&(review.Draft!=null||formReview!=null||active==null||
                        !entryReview.CanReview(active,frame,images,desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid))))
@@ -740,8 +782,8 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                         clockReview=clockEligible?ReviewClock.Guidance:sourceClock?ReferenceReview.SwitchGuidance:null
                     });
                     detail=null;
-                    if(!observeOnly)Desktop.RequireStill(pointer,Cursor.Position);
-                    else pointer=Cursor.Position;
+                    if(!observeOnly)Desktop.RequireStill(pointer,SharedMouse.At);
+                    else pointer=SharedMouse.At;
                     Activity=draft==null?"Planning":"Reviewing";
                     forecast?.BeginPlan();
                     var planStart=InteractionTiming.Now;
@@ -773,7 +815,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                             !unchangedReview&&!duplicate&&draft==null&&
                             executed<RecoveryBudget.Actions&&!ct.IsCancellationRequested;
                         if(active==null||frame==null||StudyAllows?.Invoke(a,frame)==false||!PlanStream.CanApproach(a,enabled,frame)||
-                           !Desktop.InFront(operatorWindow)||Cursor.Position!=pointer)return;
+                           !Desktop.InFront(operatorWindow)||SharedMouse.At!=pointer)return;
                         predicted=a;
                         Activity="Pointing";
                         approach=desktop.Approach(active,frame,a,approachLife.Token);
@@ -812,7 +854,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                             if(approach.Exception?.GetBaseException() is OperatorIntervention||
                                human!=null&&approach.IsFaulted)
                                 await approach;
-                            pointer=approach.IsCompletedSuccessfully?approach.Result.Position:Cursor.Position;
+                            pointer=approach.IsCompletedSuccessfully?approach.Result.Position:SharedMouse.At;
                             desktop.Metrics.Record("approach-lead",prefixAt,complete);
                         }
                         if(decisions==1&&model.Tier!=null)log("Codex inference / "+model.Tier);
@@ -871,6 +913,8 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                             throw new StaleCapture("Screen changed during follow-up validation.");
                     }
                     var reply=await planning;
+                    // These screens are now part of the conversation.
+                    earlier.Clear();
                     var prose=readingSample==null?null:await readingSample;
                     if(entryCheck!=null)await entryCheck.Settle(ct);
                     desktop.Metrics.Record("post-model",planComplete);
@@ -878,8 +922,10 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                     if(mode.IsTerra()&&frame!=null&&images.Length>0&&images[^1]==frame.Jpeg)
                         lastShared=SharedView.From(active!,frame,Environment.TickCount64);
                     ct.ThrowIfCancellationRequested();
-                    if(!observeOnly)Desktop.RequireStill(pointer,Cursor.Position);
-                    else pointer=Cursor.Position;
+                    if(!observeOnly)Desktop.RequireStill(pointer,SharedMouse.At);
+                    else pointer=SharedMouse.At;
+                    await desktop.Reclaim(active,known);
+                    AnyWindow();
                     if(!Desktop.InFront(operatorWindow))throw new InteractionChangedException("Focus changed while planning.");
                     if(active!=null){
                         if(!active.Alive||!frame!.SameWindow())throw new StaleCapture("View changed while planning. Discarded the plan.");
@@ -887,6 +933,8 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                     }
                     VisualAction[] actions;
                     string? proposal;
+                    bool askedMore=false;
+                    if(robot)reply=VisualAction.Tidy(reply,comparisonScroll,out askedMore);
                     try{
                         actions=VisualAction.ExpandVisit(VisualAction.Parse(reply,entryProposalAllowed,captureProposalAllowed,transferProposalAllowed,shortTransfer,comparisonScroll,retryTransfer),active?.App?.IsBrowser==true);
                         if(shortTransfer||retryTransfer)TransferPlan.CheckRoute(request,actions);
@@ -909,7 +957,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                                 var after=await TabChecklist.Probe(active,frame,ct);
                                 if(panel==after){
                                     var checkedFrame=await desktop.Look(active);
-                                    Desktop.RequireStill(pointer,Cursor.Position);
+                                    Desktop.RequireStill(pointer,SharedMouse.At);
                                     if(!Desktop.InFront(operatorWindow)||!active.Valid||!checkedFrame.SameWindow())
                                         throw new StaleCapture("Page changed during panel verification.");
                                     if(desktop.Hidden.Length==0&&!AccessGate.Stuck(active.Pid)&&ResultReview.SameFrame(frame,checkedFrame)&&tabs.Record(panel,after)){
@@ -1003,6 +1051,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                             Receipt(TransferPlan.Guidance(request,true));
                             continue;
                         }
+                        log("Reply form "+VisualAction.Shape(reply));
                         Receipt("Invalid batch. No command committed. Choose ONE command in a JSON array. Check the allowed keys, field names and numeric ranges.");continue;
                     }
                     if(actions[0].Op is ("done" or "verified")&&
@@ -1032,7 +1081,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                             try{
                                 void Guard(){
                                     ct.ThrowIfCancellationRequested();
-                                    Desktop.RequireStill(pointer,Cursor.Position);
+                                    Desktop.RequireStill(pointer,SharedMouse.At);
                                     if(!Desktop.InFront(operatorWindow)||!frame!.SameWindow()||!active!.Alive||
                                        desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid)||
                                        Desktop.Refresh(active)!=findingsOwner)throw new Handoff(ClickReceipt.Missing);
@@ -1111,12 +1160,12 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                             var fresh=await desktop.Look(active);
                             desktop.Metrics.Record("reference-confirm",began);
                             ct.ThrowIfCancellationRequested();
-                            if(Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)||!fresh.SameWindow())
+                            if(SharedMouse.At!=pointer||!Desktop.InFront(operatorWindow)||!fresh.SameWindow())
                                 throw new OperatorIntervention("Reference check interrupted.");
                             var now=Desktop.Refresh(active);
                             async Task<Frame> RecheckSource(){
                                 var last=await desktop.Look(active);
-                                if(Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)||!last.SameWindow()||
+                                if(SharedMouse.At!=pointer||!Desktop.InFront(operatorWindow)||!last.SameWindow()||
                                    now!=Desktop.Refresh(active)||desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid))
                                     throw new Handoff("Reference changed during clock verification. Inspect the source.");
                                 return last;
@@ -1141,7 +1190,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                             var fresh=await desktop.Look(active);
                             desktop.Metrics.Record("form-confirm",checkStart);
                             ct.ThrowIfCancellationRequested();
-                            if(Cursor.Position!=pointer)throw new OperatorIntervention("Pointer moved during the form check.");
+                            if(SharedMouse.At!=pointer)throw new OperatorIntervention("Pointer moved during the form check.");
                             if(masked||desktop.Hidden.Length!=0||frame.Host!=null||fresh.Host!=null)
                                 throw new Handoff("Cannot verify the full form result. Inspect the submission before continuing.");
                             var ownerNow=Desktop.Refresh(active);
@@ -1158,7 +1207,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                         }else if((robot||human!=null)&&review.Final(actions[0].Op)){
                             long began=InteractionTiming.Now;
                             void CheckOwner(){
-                                if(Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)||!active.Valid||
+                                if(SharedMouse.At!=pointer||!Desktop.InFront(operatorWindow)||!active.Valid||
                                    desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid))
                                     throw new Handoff("Entry review interrupted. Inspect the original editor.");
                             }
@@ -1170,7 +1219,8 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                                     ()=>desktop.Look(active),CheckOwner,ct);
                             desktop.Metrics.Record("answer-confirm",began);
                             ct.ThrowIfCancellationRequested();
-                            if(Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)||!fresh.SameWindow())
+                            if(await desktop.Reclaim(active,known)&&entryCheck==null&&transferCheck==null)fresh=await desktop.Look(active);
+                            if(SharedMouse.At!=pointer||!Desktop.InFront(operatorWindow)||!fresh.SameWindow())
                                 throw new Handoff("Input or focus changed during final review. Inspect the result.");
                             var now=Desktop.Refresh(active);
                             if(captureDraft!=null&&(now!=selected!.Owner||desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid)))
@@ -1180,7 +1230,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                                 throw new Handoff("Text or view changed during verification. Inspect the entry.");
                             async Task<Frame> CheckClock(){
                                 var last=await desktop.Look(active);
-                                if(Cursor.Position!=pointer||!Desktop.InFront(operatorWindow)||!last.SameWindow()||
+                                if(SharedMouse.At!=pointer||!Desktop.InFront(operatorWindow)||!last.SameWindow()||
                                     now!=Desktop.Refresh(active)||desktop.Hidden.Length!=0||AccessGate.Stuck(active.Pid))
                                     throw new Handoff("Destination changed during final confirmation. Check the current result.");
                                 return last;
@@ -1212,6 +1262,14 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                                     }
                                     break;
                                 }
+                            }
+                            // A click elsewhere changes the window frame, and hover effects fade. Look again
+                            // before asking the model twice. The picture still has to match exactly.
+                            for(int again=0;again<2&&SharedMouse.Live!=null&&robot&&actions[0].Op is ("verified" or "done")&&entryCheck==null&&transferCheck==null&&
+                                captureDraft==null&&wordProof==null&&now==shownOwner&&!ResultReview.SameFrame(frame,fresh);again++){
+                                await Task.Delay(140,ct);
+                                fresh=await desktop.Look(active,check:false);
+                                CheckOwner();
                             }
                             // A caret blinking in the focused box is not a changed page.
                             if(robot&&actions[0].Op is ("verified" or "done")&&entryCheck==null&&transferCheck==null&&captureDraft==null&&
@@ -1331,6 +1389,8 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                     }
                     using var timedForm=desktop.MeasureForm(form!=null);
                     WheelTrail? nextTrail=null;
+                    // From a click until the text for it has been typed, clicks by the operator wait.
+                    using var bridge=new SharedMouse.Hold();
                     for(int i=0;i<actions.Length;i++){
                         var a=actions[i];
                         var releasedBeforeEntry=entryStart;
@@ -1338,8 +1398,13 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                         Activity=ActivityFor(a.Op);
                         forecast?.BeginAction(a);
                         ct.ThrowIfCancellationRequested();
-                        if(!Desktop.InFront(operatorWindow)||Cursor.Position!=pointer)throw new InteractionChangedException("Input interrupted.");
+                        await desktop.Reclaim(active,known);
+                        AnyWindow();
+                        if(!Desktop.InFront(operatorWindow)||SharedMouse.At!=pointer)throw new InteractionChangedException("Input interrupted.");
                         if(a.Op=="see"){forceImage=true;break;}
+                        bool typesNext=i+1<actions.Length&&actions[i+1].Op is "type" or "key";
+                        if(a.Op is not ("type" or "key"))bridge.Release();
+                        if(typesNext)await bridge.Take(ct,move:false);
                         if(i>0&&reference?.Leaving(a)==true){
                             // Never compare a post-action view to pre-action pixels
                             // or carry a stale reading over to a different window.
@@ -1385,6 +1450,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                                     throw new Reobserve("The goal does not ask to install software. Use what is available, or finish the rest and say what is missing.");
                                 if(repeated.ContainsKey("open:"+app.Name))throw new Reobserve("Already launched. Use an existing slot.");
                                 nint h;
+                                AnyWindow();
                                 try{h=await desktop.OpenApp(app,operatorWindow);}
                                 catch(InvalidOperationException e)when(e is not InteractionChangedException){
                                     repeated["open:"+app.Name]=1;
@@ -1434,7 +1500,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                             var started=InteractionTiming.Now;
                             delivery.Begin();
                             clip=await desktop.SelectRegion(active,frame,a,request);
-                            pointer=Cursor.Position;
+                            pointer=SharedMouse.At;
                             executed++;forecast?.Completed(a.Op);budget.Completed(a.Op);
                             behavior?.Acted(a,frame.ImageSize);
                             desktop.Metrics.Record(a.Op,started);
@@ -1519,7 +1585,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                                 // Nothing was typed. A search box that has just opened may
                                 // need a moment. Every check runs again before any key.
                                 await Task.Delay(260,ct);
-                                if(!Desktop.InFront(operatorWindow)||Cursor.Position!=pointer)throw new InteractionChangedException("Input interrupted.");
+                                if(!Desktop.InFront(operatorWindow)||SharedMouse.At!=pointer)throw new InteractionChangedException("Input interrupted.");
                                 active=Desktop.Refresh(active);
                                 await Enter();
                                 desktop.Metrics.Record("entry-second-look",stamp);
@@ -1568,8 +1634,9 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                             forceImage=true;
                             Receipt("Word replaced. Text on both sides checked. Inspect the final view without further input.");
                         }
+                        if(!typesNext&&a.Op is ("type" or "key"))bridge.Release();
                         if(a.Op=="type")priorPress=desktop.LastFormPress=null;
-                        if(a.Pointer)pointer=Cursor.Position;
+                        if(a.Pointer)pointer=SharedMouse.At;
                         if(a.Op=="scroll"){
                             a=a with{Amount=desktop.WheelSent};
                             if(desktop.WheelStop!=null)Receipt(desktop.WheelStop);
@@ -1612,15 +1679,26 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                         }
                         VisualAction? following=(nextWord||!a.Boundary)&&i+1<actions.Length?actions[i+1]:null;
                         if(i==1&&skipPosition)following=actions[3];
-                        await InputPacing.AfterDispatch(pace,human,a,following,sentAt,feed,ct,preparation,entryCheck);
+                        // In a browser Robot watches the page itself come to rest below.
+                        bool browserScroll=robot&&(a.Op=="scroll"||Desktop.ScrollKey(a)&&desktop.BeforeWheel!=null)&&active.App?.IsBrowser==true;
+                        if(!browserScroll)await InputPacing.AfterDispatch(pace,human,a,following,sentAt,feed,ct,preparation,entryCheck);
                         desktop.Metrics.Record("transition",transition);
                         if(robot&&a.Op=="click"&&i==actions.Length-1)await desktop.MenuRest(active,()=>{
-                            if(Cursor.Position!=pointer||!Desktop.InFront(operatorWindow))throw new InteractionChangedException("Interrupted while a menu opened.");
+                            if(SharedMouse.At!=pointer||!Desktop.InFront(operatorWindow))throw new InteractionChangedException("Interrupted while a menu opened.");
                         });
-                        if(robot&&a.Op=="scroll"&&a.Amount!=0&&active.App?.IsBrowser==true)await RestAfterScroll(active);
+                        if(browserScroll&&(a.Op=="key"||a.Amount!=0))await RestAfterScroll(active,actions.Length==1?frame:null);
+                        readRun=browserScroll&&actions.Length==1&&(a.Amount<=-2||a.Value?.ToLowerInvariant()=="pagedown")?readRun+1:0;
+                        scrolledAt=readRun>0&&a.Op=="scroll"&&a.X is {} sx&&a.Y is {} sy?new(sx,sy):null;
+                        // Scrolling the same place again and again is reading too, whatever the request says.
+                        if((readRun>0&&(desktop.RobotReading||askedMore)||readRun>1)&&!comparisonScroll&&(a.Op=="key"||desktop.WheelStop==null)){
+                            // The first look ahead is short. A page that is being read earns longer ones.
+                            readMore=!desktop.RobotReading?2:readRun==1&&!fullRead?1:3;
+                            requestedRead=active;
+                        }
                         if(a.Op=="scroll")desktop.Metrics.Record("wheel-ready",stamp);
+                        await desktop.Reclaim(active,known);
                         if(!Desktop.InFront(operatorWindow)){
-                            if(Cursor.Position==pointer&&Desktop.Successor(active,known,true) is {} next){
+                            if(SharedMouse.At==pointer&&Desktop.Successor(active,known,true) is {} next){
                                 active=next;operatorWindow=active.Window;
                                 Receipt($"Now in front   ·   {next.Hint}   ·   slot {Bind(next)}");
                                 break;
@@ -1698,8 +1776,8 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                                 !await desktop.AddressReady(active,a.Value!)){
                                 bool ready=robot&&(a.Op=="click"&&(actions[i+1].Op=="type"||actions[i+1] is {Op:"key",Value:"ctrl+a" or "end"})||
                                     a.Op=="type"&&actions[i+1] is {Op:"key",Value:"enter"})&&
-                                    await desktop.EditorReady(active,a.Op=="click"?Cursor.Position:null,a.Op=="type"?a.Value:null);
-                                if(!ready||Cursor.Position!=pointer||!Desktop.InFront(operatorWindow))
+                                    await desktop.EditorReady(active,a.Op=="click"?SharedMouse.At:null,a.Op=="type"?a.Value:null);
+                                if(!ready||SharedMouse.At!=pointer||!Desktop.InFront(operatorWindow))
                                     throw new Reobserve("Screen changed during batch.");
                                 desktop.Metrics.Record("batch-continued",stamp);
                             }
@@ -1714,7 +1792,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                     // This path only reacquires evidence. Action receipts and paste state survive.
                     detail=null;detailContext=null;
                     await Release();
-                    bool retry=budget.RetryCapture();
+                    bool retry=await desktop.Reclaim(active,known)||budget.RetryCapture();
                     log($"Capture recovery {budget.StaleStreak} since last action. Total {budget.StaleTotal}.");
                     if(!retry)return await ReportLimit("Window unstable for nine checks without progress. Partial results only.");
                     Receipt("Reobserve   \u00b7   "+ex.Message);
@@ -1723,7 +1801,8 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                     behavior?.Trouble(RecoveryCause.Interrupted);
                     throw;
                 }catch(InteractionChangedException ex){
-                    Desktop.RequireStill(pointer,Cursor.Position);
+                    if(SharedMouse.Live!=null)pointer=SharedMouse.At;
+                    Desktop.RequireStill(pointer,SharedMouse.At);
                     if(transferInFlight||uncertainCommand||transferCheck!=null||word!=null||finalForm!=null||review.Disputed||entryCheck!=null)throw new Handoff("Review interrupted. Check the current result.");
                     behavior?.Trouble(RecoveryCause.Interrupted);
                     if(desktop.AwaitingEditor)return Finish("Interrupted during entry review. Inspect the partial text before continuing.");
@@ -1731,7 +1810,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                     ct.ThrowIfCancellationRequested();
                     detail=null;detailContext=null;requestedRead=null;reviewCheck=null;
                     await Release();
-                    if(!budget.RetryHandback())return await ReportLimit("Interrupted repeatedly without progress. "+ex.Message);
+                    if(!await desktop.Reclaim(active,known)&&!budget.RetryHandback())return await ReportLimit("Interrupted repeatedly without progress. "+ex.Message);
                     Receipt("Interrupted   ·   "+ex.Message+" Check for partial input before continuing.");
                     handback=true;
                 }catch(ModelLost ex){
@@ -1743,7 +1822,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                     lastShared=null;reviewCheck=null;review.Continued();
                     Receipt("Model connection restarted. Earlier images are unavailable. Continue from the current screen and these receipts.");
                 }catch(Reobserve ex){
-                    if(robot&&!observeOnly)pointer=Desktop.AfterAbandoned(pointer,desktop.Placed,Cursor.Position);
+                    if(robot&&!observeOnly)pointer=Desktop.AfterAbandoned(pointer,desktop.Placed,SharedMouse.At);
                     if(transferInFlight||uncertainCommand||transferCheck!=null)throw new Handoff("The edit or transfer may have been delivered. Check the result. No retry sent.");
                     behavior?.Trouble(RecoveryCause.Control);
                     forceImage|=behavior!=null;

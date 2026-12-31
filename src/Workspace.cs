@@ -16,7 +16,9 @@ internal sealed partial class Workspace:Form
         if(externalActive&&running!=null&&!running.IsCancellationRequested)PauseWork();
     }
     void PauseWork(bool replace=false){
-        if(running==null||running.IsCancellationRequested)return;
+        if(running==null)return;
+        // A message sent while the task is still stopping is kept for when it has.
+        if(running.IsCancellationRequested){redirect|=replace&&!stopping;return;}
         pausing=true;redirect=replace;
         pause.Enabled=false;send.Enabled=false;
         Status("Pausing…");running.Cancel();
@@ -50,7 +52,7 @@ internal sealed partial class Workspace:Form
     WindowContext? selected;
     bool quit;
     internal bool IsRunning=>running!=null||quit;
-    internal Provider Mode=>provider.SelectedIndex switch{0=>inference.SelectedIndex==1?Provider.TerraFast:Provider.Terra,1=>Provider.Subscription,2=>Provider.TerraLow,3=>Provider.Api,_=>throw new InvalidOperationException("Choose a model.")};
+    internal Provider Mode=>provider.SelectedIndex switch{0=>inference.SelectedIndex==1?Provider.TerraFast:Provider.Terra,1=>Provider.Subscription,2=>Provider.Api,_=>throw new InvalidOperationException("Choose a model.")};
     public Workspace(){
         InitializeView();
         provider.SelectedIndexChanged+=(_,_)=>{inference.Enabled=provider.Enabled&&provider.SelectedIndex==0;DropWarm();PrepareDraft();};
@@ -74,8 +76,8 @@ internal sealed partial class Workspace:Form
         FormClosed+=(_,_)=>tag.Dispose();
         Reset();
     }
-    internal static string PauseReason(bool operatorInput,Exception cause)=>
-        operatorInput?"Paused because the mouse or keyboard was used.":
+    internal static string PauseReason(bool operatorInput,Exception cause,bool shared=false)=>
+        operatorInput?shared?"Paused because the keyboard was used.":"Paused because the mouse or keyboard was used.":
         cause is OperatorIntervention?cause.Message:"Control returned to you.";
     void Entry(string heading,string text){
         if(heading is not ("ACTIVITY" or "WINDOW" or "TASK" or "USAGE")||
@@ -167,7 +169,7 @@ internal sealed partial class Workspace:Form
         if(!Desktop.RegisterHotKey(Handle,52,0x4000,27)){Entry("STOPPED","Esc is already in use. End the other run before starting.");return;}
         int minutes=Minutes[duration.SelectedIndex];
         using var cancel=new CancellationTokenSource(TimeSpan.FromMinutes(minutes));
-        var (focus,reuseCurrent)=RequestContext(resume,autoContext.Checked,selected,previousWindow,Desktop.IdentifyContext);
+        var (focus,reuseCurrent)=RequestContext(resume,autoContext.Checked,selected,Origin(),Desktop.IdentifyContext);
         selected=null;previousWindow=0;
         running=cancel;
         bool hotkey=Desktop.RegisterHotKey(Handle,54,0x4000,119);
@@ -212,7 +214,9 @@ internal sealed partial class Workspace:Form
                     // The release of the key that submitted this request belongs to
                     // the operator. Arm before any application or pointer control.
                     while(Desktop.SubmitHeld())await Task.Delay(10,cancel.Token);
-                    await takeover.Start();
+                    await takeover.Start(SelectedPace==Pace.Robot,()=>{
+                        try{BeginInvoke(()=>PauseWork());}catch(InvalidOperationException){/* Closing. */}
+                    });
                     cancel.Token.ThrowIfCancellationRequested();
                 }
                 began=externalActive=true;
@@ -230,10 +234,10 @@ internal sealed partial class Workspace:Form
             Entry("STOPPED",error.Message);
         }catch(Exception ex)when(!stopping&&takeover?.Escape!=true&&
             (takeover?.Taken==true||ex is OperatorIntervention)){
-            yielded=true;redirect=false;leaveVisible=0;
+            yielded=true;redirect&=Desktop.InFront(Handle);leaveVisible=0;
             chat.Interrupt();
             paused=began&&chat.PausedRequest!=null;
-            Entry(paused?"PAUSED":"STOPPED",PauseReason(takeover?.Taken==true,ex)+" Check partial work before continuing.");
+            Entry(paused?"PAUSED":"STOPPED",PauseReason(takeover?.Taken==true,ex,takeover?.SharesMouse==true)+" Check partial work before continuing.");
         }catch(Exception)when(takeover?.Failure!=null){
             reset=true;
             Entry("STOPPED","Device monitoring unavailable. Check partial work before restarting.");
@@ -273,7 +277,7 @@ internal sealed partial class Workspace:Form
             // Never activate the desk or replay a queued redirect over a
             // person who has taken control of another application.
             yielded|=takeover?.Taken==true;
-            if(yielded)redirect=false;
+            if(yielded)redirect&=Desktop.InFront(Handle);
             bool keepTarget=yielded||(!reset&&leaveVisible!=0&&Desktop.InFront(leaveVisible));
             EndRun(keepTarget);
             if(quit)BeginInvoke(Close);

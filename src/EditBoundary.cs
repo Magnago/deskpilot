@@ -198,11 +198,11 @@ internal sealed partial class Desktop
     }
 
     async Task<WordRange?> CheckWord(WindowContext owner,Field field,nint focus,Action ready,WordPair? pair,string literal){
-        var point=Cursor.Position;
+        var point=SharedMouse.At;
         var id=field.RuntimeId;
         void Same(){
             ready();
-            if(Cursor.Position!=point)throw new OperatorIntervention("Pointer moved during selection check.");
+            if(SharedMouse.At!=point)throw new OperatorIntervention("Pointer moved during selection check.");
         }
         bool first=true;
         async Task<WordRange?> Read(){
@@ -223,7 +223,7 @@ internal sealed partial class Desktop
         async Task Shorten(){
             if(start==0)start=InteractionTiming.Now;
             await Chord(owner.Window,Chords.All["shift+left"],focus,id,()=>{
-                if(!owner.Alive||Cursor.Position!=point)throw new InteractionChangedException("Selection interrupted.");
+                if(!owner.Alive||SharedMouse.At!=point)throw new InteractionChangedException("Selection interrupted.");
             });
         }
         var result=await NarrowSelection(Read,Shorten,RequireSelectedWord,RequestedWord);

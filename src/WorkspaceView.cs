@@ -8,7 +8,7 @@ internal sealed partial class Workspace
     // Widths in 96-dpi units. The bar grows with the request, then wraps.
     const int Slim=236,Full=440,Card=520,Most=8;
     readonly FlightPicker provider=new(){AccessibleName="Model",
-        Items={"Terra · Medium","Haiku · Medium","Terra · Low","Haiku API"},SelectedIndex=0};
+        Items={"Terra · Medium","Haiku · Medium","Haiku API"},SelectedIndex=0};
     readonly ChoiceStrip modePicker=new("Mode",1,"Human","Robot"),
         inference=new("Inference",1,"Standard","Fast (more usage)"),
         video=new("Live vision",0,"Hybrid","Sheet","Frames","Snapshots"),
@@ -27,7 +27,7 @@ internal sealed partial class Workspace
         modeHint.Text=AutoEstimate?(DraftCorrections?"Natural pace   ·   Live estimates   ·   Typos in local drafts":"Natural pace   ·   Live estimates"):"Fastest pace with no simulated delays.";
         modelHint.Text=chat!=null?"End the session to change models.":Mode switch{
             Provider.TerraFast=>"Codex   ·   Fast inference uses more of your allowance.",
-            Provider.Terra or Provider.TerraLow=>"Codex   ·   Standard inference",
+            Provider.Terra=>"Codex   ·   Standard inference",
             Provider.Subscription=>"Claude Code   ·   Subscription",
             _=>"Haiku API   ·   Requires an API key"
         };
@@ -110,8 +110,8 @@ internal sealed partial class Workspace
         autoMode.CheckedChanged+=(_,_)=>autoInfo.Text=autoMode.Checked?
             "Act on screen. No routine prompts.":"Look and explain only. No input.";
         hints.SetToolTip(inference,"Terra Medium only. Fast may use more of your Codex allowance. End session to change.");
-        hints.SetToolTip(provider,"Terra Medium and Low use ChatGPT via Codex. Haiku Medium uses Claude Code. Haiku API uses ANTHROPIC_API_KEY. End session to change.");
-        hints.SetToolTip(modePicker,"Human paces the robot's actions. Robot skips simulated delays. Both check targets and stop on takeover.");
+        hints.SetToolTip(provider,"Terra Medium uses ChatGPT via Codex. Haiku Medium uses Claude Code. Haiku API uses ANTHROPIC_API_KEY. End session to change.");
+        hints.SetToolTip(modePicker,"Human paces the robot's actions. Robot skips simulated delays and lets you keep using the mouse. In Human, any mouse or keyboard use pauses the task.");
         hints.SetToolTip(draftCorrections,"Occasional typing slips in verified Notepad and Word drafts. Exact text is checked after correction. An interruption can leave a partial edit.");
         hints.SetToolTip(estimate,"Plan a manual review locally using text or word counts. No model or desktop actions.");
         estimate.Click+=(_,_)=>{

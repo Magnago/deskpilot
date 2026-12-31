@@ -15,6 +15,7 @@ static class Sites {
     [DllImport("user32.dll")] static extern bool PostMessage(nint h,int msg,nint w,nint l);
     static string Title(nint h){var s=new StringBuilder(256);GetWindowText(h,s,256);return s.ToString();}
     static bool Own(nint h,Process p)=>!p.HasExited&&GetWindowThreadProcessId(h,out uint pid)!=0&&p.Id==pid;
+    static Provider Model=>Option("model","terra")=="haiku"?Provider.Subscription:Provider.TerraFast;
     static readonly string dir=Path.Combine(Path.GetTempPath(),"PilotSites-"+Guid.NewGuid().ToString("N"));
     static readonly CancellationTokenSource limit=new(TimeSpan.FromSeconds(260));
     static readonly string[] blocked=["buy","checkout","place order","add to cart","add to bag","pay","sign in","log in","subscribe","register","book"];
@@ -79,21 +80,35 @@ static class Sites {
         var send=(Control)typeof(Workspace).GetField("send",any)!.GetValue(view)!;
         var box=(Control)typeof(Workspace).GetField("input",any)!.GetValue(view)!;
         var record=Field<RichTextBox>("log");
+        if(Model==Provider.Subscription)Field<FlightPicker>("provider").SelectedIndex=1;
         Press(Text("Settings"));
         Press(Text("Robot"));
         Is(view.SelectedPace==Pace.Robot,"Robot can be chosen in Settings");
         void Limit(){typeof(Workspace).GetField("chat",any)!.SetValue(view,new VisionSession(view.Mode){StudyAllows=(a,f)=>Permit(a,f,site)});}
-        async Task Focus(){Desktop.SetForegroundWindow(target.Window);await Task.Delay(700);view.Activate();Desktop.SetForegroundWindow(view.Handle);await Task.Delay(500);}
+        // An empty mouse event lets this program take the front, as a click by a person would.
+        async Task Raise(nint h){for(int i=0;i<10&&!Desktop.InFront(h);i++){mouse_event(1,0,0,0,0);Desktop.SetForegroundWindow(h);await Task.Delay(60);}}
+        async Task Focus(){await Raise(target.Window);await Task.Delay(700);view.Activate();await Raise(view.Handle);await Task.Delay(500);}
         await Launch(site.start);await Task.Delay(3500);
         if(Environment.GetCommandLineArgs().Contains("steer")){
             // A person clicks the bar and types a change while the form is being filled in.
             await Focus();Limit();box.Text=site.goal;Press(send);
             Is(await Until(()=>record.Text.Contains("type 4 chars"),40)&&view.Opacity==0,"the task is running behind one badge");
-            Desktop.SetForegroundWindow(view.Handle);view.Activate();
-            Is(await Until(()=>view.Opacity==1,5),"opening DeskPilot brings the bar back");
+            if(Environment.GetCommandLineArgs().Contains("badge")){
+                // The same with one click on the status badge.
+                SharedMouse.Simulated=0x4450;
+                var face=(Rectangle)typeof(SharedMouse).GetField("button",any)!.GetValue(SharedMouse.Live)!;
+                var spot=new Point(face.X+face.Width/2,face.Y+face.Height/2);
+                Cursor.Position=spot;await Task.Delay(30);
+                mouse_event(2,0,0,0,0x4450);await Task.Delay(45);mouse_event(4,0,0,0,0x4450);
+                Is(!face.IsEmpty&&await Until(()=>status.Text=="Paused"&&view.Opacity==1,8),"a click on the badge pauses and brings the bar back");
+            }else{
+                Desktop.SetForegroundWindow(view.Handle);view.Activate();
+                Is(await Until(()=>view.Opacity==1,5),"opening DeskPilot brings the bar back");
+            }
             box.Text="Change it to 5 people and the morning session.";Press(send);
             await Until(()=>record.Text.Contains("New direction added"),15);
             Is(record.Text.Contains("New direction added"),"the message steers the same task");
+            if(failed>0)Console.WriteLine("APP STATE "+status.Text+" / box "+box.Text.Length+" / "+record.Text.Replace("\n"," | ")[^Math.Min(900,record.Text.Length)..]);
             await Until(()=>status.Text is "Ready for a follow-up" or "Session ended",90);await Task.Delay(300);
             var sent=JsonDocument.Parse(await web.GetStringAsync("http://127.0.0.1:8765/log")).RootElement;
             Console.WriteLine("APP SERVER "+sent);
@@ -136,6 +151,57 @@ static class Sites {
         Console.WriteLine("APP LAST "+record.Text.Replace("\n"," | ")[^Math.Min(700,record.Text.Length)..]);
         return failed==0;
     }
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags,int x,int y,uint data,nuint extra);
+    [DllImport("user32.dll")] static extern nint WindowFromPoint(Point p);
+    // Another program that somebody keeps using during the task. It counts the clicks it receives.
+    static int Decoy(string[] at){
+        int clicks=0;
+        using var form=new Form{Text="Decoy",FormBorderStyle=FormBorderStyle.FixedToolWindow,StartPosition=FormStartPosition.Manual,
+            Bounds=new(int.Parse(at[1]),int.Parse(at[2]),220,160),BackColor=Color.Khaki};
+        form.MouseDown+=(_,_)=>{form.Text="Decoy "+ ++clicks;Console.WriteLine("DECOY "+clicks);};
+        Application.Run(form);
+        return 0;
+    }
+    // Moves the mouse all the time and clicks the other program every few seconds, like a person would.
+    static async Task Busy(CancellationToken stop){
+        const nuint tag=0x4450;
+        SharedMouse.Simulated=tag;
+        var area=Screen.PrimaryScreen!.WorkingArea;var web=Frame.Rect(target.Window);
+        var spot=new Point(web.Right+240<area.Right?web.Right+10:Math.Max(area.Left,web.Left-230),area.Top+60);
+        if(new Rectangle(spot,new(220,160)).IntersectsWith(web))Console.WriteLine("BUSY no free space beside the browser");
+        var start=new ProcessStartInfo(Environment.ProcessPath!){UseShellExecute=false,RedirectStandardOutput=true};
+        foreach(var x in new[]{"--decoy",spot.X.ToString(),spot.Y.ToString()})start.ArgumentList.Add(x);
+        using var other=Process.Start(start)!;
+        var random=new Random(7);int sent=0,missed=0,moves=0;double angle=0;
+        try{
+            await Task.Delay(1200,stop);Desktop.SetForegroundWindow(target.Window);
+            long next=Environment.TickCount64+3500;
+            while(!stop.IsCancellationRequested){
+                await Task.Delay(12,stop);
+                angle+=(random.NextDouble()-.5)*.9;
+                mouse_event(1,(int)(9*Math.Cos(angle)),(int)(9*Math.Sin(angle)),0,tag);moves++;
+                if(Environment.TickCount64<next)continue;
+                next=Environment.TickCount64+3500;
+                var goal=new Point(spot.X+110,spot.Y+90);
+                var screen=SystemInformation.VirtualScreen;
+                for(int i=0;i<200&&!stop.IsCancellationRequested;i++){
+                    var p=Cursor.Position;int dx=goal.X-p.X,dy=goal.Y-p.Y;
+                    if(Math.Abs(dx)+Math.Abs(dy)<12){
+                        // Never click anything that is not ours.
+                        GetWindowThreadProcessId(WindowFromPoint(p),out uint under);
+                        if(under!=other.Id){missed++;break;}
+                        mouse_event(2,0,0,0,tag);await Task.Delay(45);mouse_event(4,0,0,0,tag);sent++;break;}
+                    var to=new Point(p.X+Math.Clamp(dx,-70,70),p.Y+Math.Clamp(dy,-70,70));
+                    mouse_event(0x8000|0x4000|1,Desktop.AbsoluteCoordinate(to.X,screen.Left,screen.Width),Desktop.AbsoluteCoordinate(to.Y,screen.Top,screen.Height),0,tag);await Task.Delay(10);
+                }
+            }
+        }catch(OperationCanceledException){}
+        finally{
+            var title=Title(other.MainWindowHandle);
+            Console.WriteLine($"BUSY moves {moves} clicks sent {sent} not reachable {missed} other program got {title}");
+            if(!other.HasExited)other.Kill();
+        }
+    }
     static async Task<bool> Exercise(Workspace view,Site site){
         if(Environment.GetCommandLineArgs().Contains("app"))return await AppWindow(view,site);
         view.Hide();
@@ -165,23 +231,38 @@ static class Sites {
             ctx=Desktop.Refresh(Desktop.IdentifyContext(target.Window)!);
         }
         for(int z=int.Parse(Option("zoom","0"));z!=0;z-=Math.Sign(z)){SendKeys.SendWait(z>0?"^{+}":"^-");await Task.Delay(120);}
-        using var session=new VisionSession(Provider.TerraFast){StudyWindow=site.host=="127.0.0.1"?0:target.Window,StudyAllows=(a,f)=>Permit(a,f,site)};
+        using var session=new VisionSession(Model){StudyWindow=site.host=="127.0.0.1"?0:target.Window,StudyAllows=(a,f)=>Permit(a,f,site)};
         using var life=CancellationTokenSource.CreateLinkedTokenSource(limit.Token);
         life.CancelAfter(TimeSpan.FromSeconds(180));
         string answer="",stopCause="",error="";
         var watch=new TakeoverWatch(life);
         var log=new List<string>();
         void Log(string s){log.Add(s);Console.WriteLine(s);}
-        Console.WriteLine($"BEGIN {site.id} Robot {Provider.TerraFast.Label()}");
+        Console.WriteLine($"BEGIN {site.id} Robot {Model.Label()}");
+        using var quiet=new CancellationTokenSource();Task busy=Task.CompletedTask;
         var timer=Stopwatch.StartNew();
         try{
-            await watch.Start();
+            await watch.Start(shareMouse:true);
+            if(Environment.GetCommandLineArgs().Contains("--busy"))busy=Busy(quiet.Token);
+            if(Environment.GetCommandLineArgs().Contains("--launch")){
+                // Open a program while somebody uses the mouse. Close it only if it was not open before.
+                var pilot=new Desktop(life.Token,Pace.Robot);
+                for(int i=0;i<4;i++){
+                    await pilot.Activate(Desktop.IdentifyContext(target.Window)!);
+                    await Task.Delay(900*i);
+                    nint opened=await pilot.OpenApp(AppSpec.ByName("Calculator")!,Desktop.Front());
+                    Console.WriteLine("LAUNCH "+(i+1)+" in front "+Desktop.InFront(opened)+" new "+pilot.NewWindow);
+                    if(pilot.NewWindow)PostMessage(opened,16,0,0);
+                    await Task.Delay(800);
+                }
+            }
             answer=await session.Run(site.goal,ctx,false,true,false,false,Pace.Robot,VideoMode.Hybrid,target.Window,Log,_=>{},life.Token);
         }catch(Exception e){
             error=e.GetType().Name+": "+e.Message;
             stopCause=watch.Escape?"escape":watch.Taken?"operator input":e is OperatorIntervention?"pointer or focus change":life.IsCancellationRequested?"time limit":"app stopped";
         }
         timer.Stop();
+        quiet.Cancel();await busy;
         await watch.DisposeAsync();
         try{
             if(Desktop.InFront(target.Window)){
@@ -200,6 +281,7 @@ static class Sites {
         return answer!="";
     }
     [STAThread] static int Main(string[] args){
+        if(args is ["--decoy",..]){Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);return Decoy(args);}
         var site=JsonSerializer.Deserialize<Site[]>(File.ReadAllText("sites.json"))!.Concat(JsonSerializer.Deserialize<Site[]>(File.ReadAllText("lab.json"))!).Single(s=>s.id==args[0]);
         site=site with{goal=site.goal.Replace("{note}",Path.GetFullPath("pilot-note.txt"))};
         Directory.CreateDirectory("shots");Directory.CreateDirectory(dir);

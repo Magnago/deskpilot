@@ -120,7 +120,7 @@ internal sealed partial class Desktop{
         void GuardDraft(){
             stop.ThrowIfCancellationRequested();
             Guard(owner.Window);
-            RequireStill(pointer,Cursor.Position);
+            RequireStill(pointer,SharedMouse.At);
             if(!owner.Valid||!owner.Alive||KeyFocus(owner.Window)!=focus||Hidden.Length!=0||
                KeyLayout.Of(focus)!=layout||KeyLayout.CapsLock||AccessGate.Stuck(owner.Pid))
                 throw new Handoff(changed);

@@ -13,6 +13,8 @@ internal sealed class WorkingBadge:GlassLayer
     string? last;
     Rectangle bounds;
     internal bool Showing=>last!=null;
+    // The drawn shape, without its shadow.
+    internal static Rectangle Face(Rectangle view)=>Rectangle.FromLTRB(view.Left+view.Width*6/194,view.Top+view.Height*5/54,view.Right-view.Width*6/194,view.Bottom-view.Height*9/54);
     internal static int Dots(long ms)=>1+(int)(ms/400%3);
     internal static string Caption(long ms)=>"Working"+new string('.',Dots(ms));
 
@@ -27,10 +29,12 @@ internal sealed class WorkingBadge:GlassLayer
         if(show&&!SetWindowPos(Handle,-1,0,0,0,0,KeepBounds|NoActivate|ShowLayer))
             throw new InvalidOperationException("Cannot display the working indicator.");
         last=label;bounds=next;
+        SharedMouse.Live?.Button(Face(next));
     }
     public void Dismiss(){
         if(Showing&&IsHandleCreated)SetWindowPos(Handle,0,0,0,0,0,KeepBounds|NoActivate|HideLayer|4);
         last=null;
+        SharedMouse.Live?.Button(Rectangle.Empty);
     }
     internal static void Draw(Graphics g,Size size,string? waiting,int dots,string activity="Working",string? estimate=null){
         var state=g.Save();

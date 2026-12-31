@@ -5,19 +5,19 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 namespace DeskPilot;
 
-internal enum Provider { Subscription, Api, Offline, Terra, TerraLow, TerraFast }
+internal enum Provider { Subscription, Api, Offline, Terra, TerraFast }
 
 internal static class ModelSettings
 {
     internal const string HaikuEffort="medium";
-    internal static bool IsTerra(this Provider mode)=>mode is Provider.Terra or Provider.TerraLow or Provider.TerraFast;
+    internal static bool IsTerra(this Provider mode)=>mode is Provider.Terra or Provider.TerraFast;
     internal static string Effort(this Provider mode)=>mode switch{
-        Provider.TerraLow=>"low",Provider.Terra or Provider.TerraFast=>"medium",
+        Provider.Terra or Provider.TerraFast=>"medium",
         Provider.Subscription or Provider.Api=>HaikuEffort,
         _=>throw new InvalidOperationException("No model selected.")
     };
     internal static string Label(this Provider mode)=>mode switch{
-        Provider.Terra or Provider.TerraLow or Provider.TerraFast=>"GPT-6.1 Terra / Codex",
+        Provider.Terra or Provider.TerraFast=>"GPT-6.1 Terra / Codex",
         Provider.Subscription=>"Haiku 5.5 / Claude Code",
         Provider.Api=>"Haiku 5.5 / API",
         _=>"Offline"

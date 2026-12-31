@@ -34,6 +34,10 @@ internal sealed partial class Workspace
         };
         foregroundHook=SetWinEventHook(3,3,0,onFocus,0,0,0);
     }
+    // Windows sometimes brings the bar forward without reporting it. The last window
+    // reported before that is then the one the operator came from.
+    nint Origin()=>previousWindow!=0?previousWindow:chat?.HasWindow!=true&&autoContext.Checked&&lastActive!=0&&
+        !InternalWindow(lastActive)&&Desktop.Front()==Handle?lastActive:0;
     // WM_MOUSEACTIVATE precedes the focus change on a click. For keyboard
     // activation, WM_ACTIVATE supplies the previously active top-level window.
     void ObserveActivation(Message m){

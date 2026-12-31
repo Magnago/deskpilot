@@ -434,7 +434,7 @@ internal sealed partial class Desktop
     async Task PasteImage(WindowContext ctx,Field field,nint focus,Bitmap capture){
         PasteTextChecked=PasteNeighborsChecked=false;
         var h=ctx.Window;
-        var resting=Cursor.Position;
+        var resting=SharedMouse.At;
         var area=PasteArea(ctx,field);
         var evidence=new PasteEvidence(capture,stop);
         void Check(){
@@ -468,9 +468,9 @@ internal sealed partial class Desktop
         // Chord checks pointer, focus and modifier ownership after this read
         // and releases any held key on cancellation or incomplete evidence.
         async Task VerifyDestination(){
-            if(!ctx.Alive||AccessGate.Stuck(ctx.Pid)||Cursor.Position!=resting||
+            if(!ctx.Alive||AccessGate.Stuck(ctx.Pid)||SharedMouse.At!=resting||
                 neighbors!=await DraftSelection(field.RuntimeId,held:human!=null)||
-                !ctx.Alive||AccessGate.Stuck(ctx.Pid)||Cursor.Position!=resting)
+                !ctx.Alive||AccessGate.Stuck(ctx.Pid)||SharedMouse.At!=resting)
                 throw new Handoff("The paste position changed before the command.");
         }
         await Chord(h,[17,86],focus,field.RuntimeId,Transfers.CheckImage,VerifyDestination);

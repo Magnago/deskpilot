@@ -98,7 +98,7 @@ internal sealed partial class Desktop
         var p=new Point((int)(region.Left+region.Width/2),(int)(region.Top+region.Height/2));
         bool Same(){
             Guard(ctx.Window);
-            if(Cursor.Position!=work.Pointer)throw new OperatorIntervention("Pointer moved during the entry pause.");
+            if(SharedMouse.At!=work.Pointer)throw new OperatorIntervention("Pointer moved during the entry pause.");
             return ctx.Valid&&Hits(ctx.Window,p)&&!AccessGate.Stuck(ctx.Pid);
         }
         long start=InteractionTiming.Now;

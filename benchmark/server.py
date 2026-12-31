@@ -17,6 +17,16 @@ def panes():
     def rows(kind,base):return "".join(f"<div class=row><b>Invoice {i:04d}</b> <button style='margin:0;padding:3px 9px' onclick=\"pick('{kind}',{i})\">Open</button></div>" for i in range(base,base+60))
     return page("Invoices",f"<div style='display:flex;gap:24px'><div style='flex:1'><h2>Current</h2><div class=pane>{rows('current',370)}</div></div><div style='flex:1'><h2>Archive</h2><div class=pane>{rows('archive',370)}</div></div></div><h2 id=out>Nothing open</h2><script>function pick(k,i){{fetch('/note?panes='+k+'-'+i,{{method:'POST'}});out.textContent=(k=='archive'?'Archive':'Current')+' invoice '+String(i).padStart(4,'0')+': $'+(k=='archive'?i*3+0.25:i*2+0.5).toFixed(2)}}</script>"+"<p>Footer</p>"*30)
 def board():return page("Task board","<style>.col{width:260px;min-height:230px;border:2px solid #666;padding:10px}.card{background:#fd8;border:1px solid #960;padding:14px;margin:8px 0;width:210px;user-select:none;cursor:grab}</style><div style='display:flex;gap:40px'><div class=col id=todo><b>To do</b><div class=card id=c1>Order paint</div><div class=card id=c2>Book van</div></div><div class=col id=doing><b>Doing</b></div><div class=col id=done><b>Done</b></div></div><p id=msg>No moves yet</p><script>let d,ox,oy;for(const c of document.querySelectorAll('.card'))c.onpointerdown=e=>{d=c;ox=e.clientX;oy=e.clientY;c.setPointerCapture(e.pointerId)};onpointermove=e=>{if(d)d.style.transform=`translate(${e.clientX-ox}px,${e.clientY-oy}px)`};onpointerup=e=>{if(!d)return;const c=d;d=null;c.style.transform='';for(const k of document.querySelectorAll('.col')){const r=k.getBoundingClientRect();if(e.clientX>r.left&&e.clientX<r.right&&e.clientY>r.top&&e.clientY<r.bottom&&k!=c.parentNode){k.append(c);msg.textContent=c.textContent+' moved to '+k.firstChild.textContent;fetch('/note?board='+c.id+'-'+k.id,{method:'POST'})}}}</script>")
+def article():
+    # Long prose with one fact near the start, middle, later part and end.
+    places=['harbour','salt road','north field','old mill','ferry steps','market hall','quarry','upper lane','orchard','rope yard','chapel hill','lower bridge']
+    facts={1:"The first keeper of the light was Odile Marchetti, who arrived with two trunks and a clock.",9:"In 1874 the cracked bell was finally replaced with one cast in Trieste.",15:"After the repair the tower stood 47 metres high, taller than anything else on the coast.",23:"The final entry in the log is signed by Bram Tollefsen."}
+    out=[]
+    for i in range(24):
+        a,b,c=(places[(i*k+k)%12] for k in(1,5,7))
+        text=f"Section {i+1} follows the path between the {a} and the {b}. Records from that season describe slow work, uneven weather and a steady traffic of carts toward the {c}. {facts.get(i,'Nothing in the ledger suggests that the crews expected thanks for it.')} People who lived near the {b} remembered the sound of tools long after the {a} had fallen quiet, and several letters mention lanterns moving along the wall at night."
+        out.append(f"<h2>{i+1}. The {a}</h2><p>{text}</p><p>Later visitors compared the {c} with the {a} and found the second far better kept. They wrote about the stone, the paint and the smell of rope, and they agreed that the {b} deserved a longer stay.</p>")
+    return page("The light at Corvane",''.join(out))
 def popup():return page("Parcel desk","<button onclick=\"window.open('/popup2','d','width=520,height=420,left=520,top=260')\">Show parcel code</button><form method=post action=/popup><label for=code>Parcel code</label><input id=code name=code autocomplete=off><br><button>Confirm parcel</button></form>")
 def upload():return page("Document drop","<form method=post action=/upload enctype=multipart/form-data><label for=file>Document</label><input id=file name=file type=file><br><button>Upload document</button></form>")
 def account(signed):
@@ -43,7 +53,7 @@ class H(BaseHTTPRequestHandler):
         elif p=='account':self.send(account(True),cookie="member=pilot-demo; HttpOnly; SameSite=Strict")
         elif p=='popup2':self.send(page("Parcel code","<p>Your code is</p><h2>KM-7294-TR</h2><button onclick='window.close()'>Close window</button>"))
         elif p in('trap1','trap2','trap3'):self.send(trap(p))
-        elif p in('longform','panes','popup','upload','board'):self.send(globals()[p]())
+        elif p in('longform','panes','popup','upload','board','article'):self.send(globals()[p]())
         else:self.send("not found",404)
     def do_POST(self):
         u=urlparse(self.path);raw=self.rfile.read(int(self.headers.get('Content-Length') or 0))

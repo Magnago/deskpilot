@@ -25,7 +25,7 @@ DeskPilot looks at the window you choose, decides the next step with an AI model
 
 - **Works on what you see.** No browser extension, page scripts or per-site setup.
 - **Checks its own work.** It looks again after acting, and tells you when it could not confirm a result.
-- **You stay in charge.** Touch the mouse and it lets go. Type a change and it carries on with it. Press <kbd>Esc</kbd> and it stops.
+- **You stay in charge.** In Robot mode you can keep using the mouse while it works. Click its badge, type a change, and it carries on with it. Press <kbd>Esc</kbd> and it stops.
 - **Bring your own model.** Use Codex with a ChatGPT account, Claude Code, or an Anthropic API key.
 - **Small and native.** C# and a little C++, with no third-party NuGet packages.
 
@@ -48,7 +48,7 @@ There is no installer yet, so you build it from source.
 
 | Choice in Settings | Setup |
 |---|---|
-| Terra · Medium (default) or Terra · Low | `npm install -g @openai/codex`, then `codex login` with ChatGPT |
+| Terra · Medium (default) | `npm install -g @openai/codex`, then `codex login` with ChatGPT |
 | Haiku · Medium | Install [Claude Code](https://claude.com/claude-code) and sign in |
 | Haiku API | Set the `ANTHROPIC_API_KEY` environment variable |
 
@@ -64,7 +64,7 @@ dotnet run --project src -c Release
 
 1. Open the window you want help with, such as a page in Chrome.
 2. Click the DeskPilot bar and type a request, for example: *"Find the population of Halifax on this page and give me the link."*
-3. Press <kbd>Enter</kbd>, then leave the mouse and keyboard alone.
+3. Press <kbd>Enter</kbd>. In Robot mode the mouse stays yours, apart from a short moment at each click. If one of your clicks falls in that moment, click again. Typing on the keyboard pauses the task.
 4. To change something halfway, click DeskPilot, type the change and press <kbd>Enter</kbd>. It keeps the finished steps and continues.
 
 | Key | Action |

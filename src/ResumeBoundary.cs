@@ -62,13 +62,13 @@ internal sealed partial class Desktop
     async Task<CaretState> ResumeCaret(WindowContext ctx,PausedEdit work){
         if(ctx!=work.Owner||!ctx.Valid||AccessGate.Stuck(ctx.Pid))return CaretState.Changed;
         Guard(ctx.Window);
-        var pointer=Cursor.Position;
+        var pointer=SharedMouse.At;
         var focus=KeyFocus(ctx.Window);
         long begin=InteractionTiming.Now;
         try{
             var state=await Task.Run(()=>InspectCaret(work),stop).WaitAsync(TimeSpan.FromMilliseconds(400),stop);
             Guard(ctx.Window);
-            if(pointer!=Cursor.Position)throw new OperatorIntervention("Pointer moved during caret verification.");
+            if(pointer!=SharedMouse.At)throw new OperatorIntervention("Pointer moved during caret verification.");
             return ctx.Valid&&KeyFocus(ctx.Window)==focus?state:CaretState.Changed;
         }catch(TimeoutException){return CaretState.Unknown;}
         finally{Metrics.Record("resume-check",begin);}

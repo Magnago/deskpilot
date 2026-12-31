@@ -137,7 +137,7 @@ internal sealed partial class Desktop
     async Task TextShortcut(WindowContext ctx,Field field,nint focus,string key,Action ready,TransferPlan? plan){
         bool copy=key!="ctrl+v";
         var h=ctx.Window;
-        var point=Cursor.Position;
+        var point=SharedMouse.At;
         bool checkedMode=human?.Behavior!=null||pace==Pace.Robot;
         bool inspect=checkedMode&&WordField(field)&&(field.PlainEdit||field.WritableDocument)&&
             (copy||Transfers.HasTextSource)&&!InSheet(h,focus);
@@ -150,7 +150,7 @@ internal sealed partial class Desktop
         void Check(){
             ready();
             CheckPointer(point);
-            if(Cursor.Position!=point)throw new OperatorIntervention("Pointer moved during transfer.");
+            if(SharedMouse.At!=point)throw new OperatorIntervention("Pointer moved during transfer.");
         }
         var prior=copy?Transfers.BeginCopy():default;
         if(!copy)Transfers.CheckCopy();
@@ -166,7 +166,7 @@ internal sealed partial class Desktop
                 // again immediately after this callback.
                 if(key=="ctrl+x"&&plan!=null)await CheckBeforeCut(ctx,plan);
                 step!.Before(await Read(160));
-                if(!ctx.Valid||KeyFocus(h)!=focus||Cursor.Position!=point||Popups(h).Count!=0)
+                if(!ctx.Valid||KeyFocus(h)!=focus||SharedMouse.At!=point||Popups(h).Count!=0)
                     throw new Handoff("The field changed before the clipboard command.");
             }
             await Chord(h,Chords.All[key],focus,

@@ -179,7 +179,7 @@ internal sealed partial class Desktop
         var grip=new Grip(h,Read,stop,web?state=>DragHelper(h,state):null);
         void Cancel(){
             stop.ThrowIfCancellationRequested();
-            if(!ctx.Valid||Cursor.Position!=last)
+            if(!ctx.Valid||SharedMouse.At!=last)
                 throw new Handoff("Drag interrupted. Inspect the current destination.");
             grip.Guard();
             var escape=new Input{Kind=1,Key=27};

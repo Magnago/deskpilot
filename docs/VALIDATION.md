@@ -32,3 +32,23 @@ For 17 public sites, AI turns fell from 118 in one round of 113 to about 108 per
 Preview 115 hides the main bar during a task and lets a typed message steer it. The table above is from preview 114. On 115, the app window passed 11 of 11 checks, and steering a half-filled form passed in 2 of 2 runs. The steering test opened the bar from code, not with a physical mouse click.
 
 The build passed 2,380 offline checks and the other packaging checks. The tested DLL matched the package.
+
+## Preview 117
+
+All live runs below used Terra Medium with Fast unless marked. They ran on development builds of 117, and small fixes were made in between. The Codex allowance ran low, so the last checks used Haiku.
+
+| Test | Result |
+|---|---|
+| 30 tasks, one round (public sites and local pages) | 30 of 30 |
+| Reading one long local page, 116 against 117 | about 31 s against 14 to 19 s, same answers |
+| Long form, 116 once against 117 four times | 23.2 s against 16.6 to 21.9 s |
+| Long form while the mouse moved all the time and clicked another program every 3.5 s, after the last fix | 5 of 5 |
+| Short public form in the same way, after the last fix | 3 of 3 |
+| Opening a program in the same way | 4 of 4 |
+| Clicking the badge or opening the bar, then changing the request (Haiku Medium) | 4 of 4 |
+
+With Haiku Medium on the final code: 6 of 6 other tasks passed, two of them with a busy mouse, and so did the 11 app window checks. The long form passed 2 of 2 without other mouse use and 2 of 4 with it. One of the two failures ended after repeated replies in a wrong format, and the cause is unknown. The other left out the full stop at the end of the notes.
+
+Two busy runs stopped before the last fix, because the window title changed after the form was sent. One of the operator's seven clicks was lost in one run, as it fell in a moment when DeskPilot was typing.
+
+The operator's mouse was simulated by software. A physical mouse was not tested. Human mode was not tested and has none of these changes.
