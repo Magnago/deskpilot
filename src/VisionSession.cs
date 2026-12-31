@@ -934,6 +934,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                     VisualAction[] actions;
                     string? proposal;
                     bool askedMore=false;
+                    if(robot&&!mode.IsTerra())reply=VisualAction.Unwrap(reply);
                     if(robot)reply=VisualAction.Tidy(reply,comparisonScroll,out askedMore);
                     try{
                         actions=VisualAction.ExpandVisit(VisualAction.Parse(reply,entryProposalAllowed,captureProposalAllowed,transferProposalAllowed,shortTransfer,comparisonScroll,retryTransfer),active?.App?.IsBrowser==true);

@@ -408,6 +408,14 @@ static class Checks
         }
         foreach(string kept in new[]{"""[{"op":"click","x":5,"y":6,"readAhead":true}]""","""[{"op":"key","value":"enter","readAhead":true}]""","""[{"op":"scroll","x":5,"y":6,"amount":-60,"readAhead":true}]""","""[{"op":"shell","value":"a","readAhead":true}]""","nonsense \"readAhead\""})
             Check(Valid(VisualAction.Tidy(kept,false,out _))==Valid(kept.Contains("-60")?"[]":kept),"other rules stay as strict");
+        const string step="""[{"op":"click","x":5,"y":6},{"op":"see"}]""";
+        string ticks=new((char)96,3);
+        foreach(string wrapped in new[]{"I will open the list.\n\n"+step,"Next step:\n"+ticks+"json\n"+step+"\n"+ticks})
+            Check(VisualAction.Unwrap(wrapped)==step&&Valid(step),"a sentence before the commands does not cost a decision");
+        Check(Valid(VisualAction.Unwrap("""{"op":"done","value":"Sent once."}""")),"one command without a list is accepted");
+        foreach(string other in new[]{"The form was sent.",step+" was my plan.","First "+step+" then "+step,"See [{\"name\":1}]","","{}"})
+            Check(VisualAction.Unwrap(other)==other&&!Valid(other),"other text is never read as commands");
+        Check(!Valid(VisualAction.Unwrap("""Now this. [{"op":"shell","value":"a"}]""")),"unwrapped commands follow the same rules");
         Check(VisualAction.Shape("""[{"op":"type","value":"private words","colour":1}]""")=="1: type(colour)","the log names the form of a reply, never its content");
         Check(!Valid("""[{"op":"type","value":"words","readAhead":true}]"""),"never read ahead on arbitrary text");
         Check(!Valid("""[{"op":"click","x":120,"y":79,"readAhead":true},{"op":"see"}]"""),"read ahead only at navigation boundary");

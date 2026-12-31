@@ -247,6 +247,25 @@ internal sealed record VisualAction(string Op,string? Value=null,int? X=null,int
             return changed?batch.ToJsonString():raw;
         }catch(Exception e)when(e is JsonException or ArgumentException or InvalidOperationException){return raw;}
     }
+    // Haiku sometimes writes a sentence before its commands, or sends one command without the
+    // list around it. Only commands that end the reply count, and only if there is one list.
+    // They still have to pass every rule in Parse.
+    internal static string Unwrap(string raw){
+        var text=raw.Trim();
+        if(text.Length is 0 or >14000||text[0]=='[')return raw;
+        string fence=new((char)96,3);
+        if(text.EndsWith(fence))text=text[..^3].TrimEnd();
+        bool Commands(string part){
+            try{
+                using var data=JsonDocument.Parse(part);
+                return data.RootElement.ValueKind==JsonValueKind.Array&&data.RootElement.GetArrayLength()>0&&
+                    data.RootElement.EnumerateArray().All(e=>e.ValueKind==JsonValueKind.Object&&e.TryGetProperty("op",out _));
+            }catch(JsonException){return false;}
+        }
+        if(text[0]=='{'&&Commands("["+text+"]"))return "["+text+"]";
+        int at=text.IndexOf("[{",StringComparison.Ordinal);
+        return at>0&&text.IndexOf("[{",at+2,StringComparison.Ordinal)<0&&Commands(text[at..])?text[at..]:raw;
+    }
     // Command names and property names only, for the activity log. Never the content.
     internal static string Shape(string raw){
         try{

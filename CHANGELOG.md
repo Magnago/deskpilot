@@ -2,6 +2,10 @@
 
 Development notes, newest first. Older entries describe the app as it was then, and mention builds and reports that are not in this repository.
 
+## 8.10.0 preview 118 | Haiku replies are no longer thrown away
+
+With Haiku in Robot mode, a reply that has a sentence before its commands, or a single command without a list, is now used. Before, DeskPilot threw the whole reply away and could stop after several in a row, mostly on long forms. This depends on the shape of the reply, not on the website, so it applies to every page. The commands go through the same checks as before. A reply with no commands is still refused and asked for again. Results: [validation](docs/VALIDATION.md).
+
 ## 8.10.0 preview 117 | Share the mouse, read faster
 
 In Robot mode you can keep using the mouse while DeskPilot works. Moving it no longer pauses the task. It takes the mouse only for the moment of a click, a scroll, a drag or a short entry, and the pointer then goes back to where you had it. A click you make in exactly that moment is ignored, so click again if one is missed. You can also use the mouse while DeskPilot opens a program. If you click another window, DeskPilot waits until you have finished clicking and returns to its own. Click the status badge, or press F8, to pause and type a change. Typing on the keyboard still pauses the task, so that your text and its text never mix. Human mode still pauses on any movement.

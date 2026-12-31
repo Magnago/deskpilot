@@ -138,5 +138,19 @@
   "start": "https://developer.mozilla.org/en-US/",
   "host": "developer.mozilla.org",
   "goal": "Search this reference for Array.prototype.at. Tell me what it returns when the index is out of range. Stay on this site."
+ },
+ {
+  "id": "pizza",
+  "kind": "Form with choices and a time",
+  "start": "https://httpbin.org/forms/post",
+  "host": "httpbin.org",
+  "goal": "This is a public test form that orders nothing. Fill in: customer name Maya Tran, telephone 555-0143, e-mail maya@example.com, size Medium, toppings Extra Cheese and Mushroom, delivery time 6:30 PM, instructions Ring twice. Submit it once and tell me the delivery time and toppings shown in the result."
+ },
+ {
+  "id": "student",
+  "kind": "Practice form with a date picker",
+  "start": "https://demoqa.com/automation-practice-form",
+  "host": "demoqa.com",
+  "goal": "This is a public practice form. Fill in: first name Maya, last name Tran, e-mail maya@example.com, gender Other, mobile 9025550143, date of birth 14 March 1998, hobby Reading, current address 48 Cedar Lane. Submit it once and tell me the date of birth and mobile shown in the confirmation."
  }
 ]
