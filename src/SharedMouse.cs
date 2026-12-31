@@ -32,7 +32,7 @@ internal sealed class SharedMouse:IDisposable
     readonly Func<bool> pressedNow;
     Callback? callback;
     nint hook;
-    Point home;
+    Point home,rest;
     Rectangle button;
     Action? pressed;
     int holds,stills,down,swallowed,clicks;
@@ -79,7 +79,8 @@ internal sealed class SharedMouse:IDisposable
             int press=message switch{0x201=>1,0x204=>2,0x207=>4,0x20b=>8,_=>0};
             int release=message switch{0x202=>1,0x205=>2,0x208=>4,0x20c=>8,_=>0};
             if(press!=0){
-                bool own=button.Contains(at);
+                // While a step borrows the pointer, the operator is still aiming from where it was.
+                bool own=button.Contains(held&&stills>0?rest:at);
                 if(own)notify=pressed;
                 keep=own||held;
                 if(keep)swallowed|=press;
@@ -124,7 +125,7 @@ internal sealed class SharedMouse:IDisposable
                 lock(shared.gate)if(shared.down==0){
                     origin=shared.cursor();
                     if(shared.holds++==0)shared.since=shared.clock();
-                    if(move)shared.stills++;
+                    if(move&&shared.stills++==0)shared.rest=origin;
                     owner=shared;this.move=move;give=giveBack;
                     break;
                 }

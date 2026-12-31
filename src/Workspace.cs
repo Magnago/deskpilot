@@ -80,11 +80,9 @@ internal sealed partial class Workspace:Form
         operatorInput?shared?"Paused because the keyboard was used.":"Paused because the mouse or keyboard was used.":
         cause is OperatorIntervention?cause.Message:"Control returned to you.";
     void Entry(string heading,string text){
-        if(heading is not ("ACTIVITY" or "WINDOW" or "TASK" or "USAGE")||
-           heading=="ACTIVITY"&&text.StartsWith("Switch to the window")){
+        if(heading is not ("ACTIVITY" or "WINDOW" or "TASK" or "USAGE")){
             feed.Append(heading,text);
-            if(running==null||heading=="CONNECT TAB"||text.StartsWith("Switch to the window"))
-                ShowDrawer(Drawer.Chat);
+            Announce(heading,text);
         }
         log.SelectionStart=log.TextLength;log.SelectionLength=0;
         log.SelectionFont=tag;
@@ -114,8 +112,8 @@ internal sealed partial class Workspace:Form
         if(key==Keys.F8&&paused){pause.PerformClick();return true;}
         if(key==Keys.Escape){
             if(running!=null)StopWork();
-            else if(drawer!=Drawer.None)ShowDrawer(Drawer.None);
-            else WindowState=FormWindowState.Minimized;
+            else if(answer?.Showing==true)answer.Dismiss();
+            else ShowDrawer(Drawer.None);
             return true;
         }
         return base.ProcessCmdKey(ref m,key);
@@ -244,7 +242,7 @@ internal sealed partial class Workspace:Form
         }catch(Exception)when(pausing&&cancel.IsCancellationRequested&&chat.PausedRequest!=null){
             chat.Interrupt();paused=true;leaveVisible=0;
             Entry("PAUSED","Completed steps are retained. Check any partial input. Resume, or type a change to continue with it.");
-        }catch(OperationCanceledException){reset=true;Entry("STOPPED","No further actions. Input already performed remains. This session ended.");}
+        }catch(OperationCanceledException){reset=true;Entry("STOPPED",Ended);}
         catch(Exception e){chat.Interrupt();Entry("STOPPED",e.Message+"\nConversation retained. Check partial edits.");}
         finally{
             Desktop.UnregisterHotKey(Handle,52);
@@ -279,7 +277,7 @@ internal sealed partial class Workspace:Form
             yielded|=takeover?.Taken==true;
             if(yielded)redirect&=Desktop.InFront(Handle);
             bool keepTarget=yielded||(!reset&&leaveVisible!=0&&Desktop.InFront(leaveVisible));
-            EndRun(keepTarget);
+            EndRun();
             if(quit)BeginInvoke(Close);
             else if(!keepTarget){Front();input.Focus();}
             else if(!yielded)ActiveControl=input;

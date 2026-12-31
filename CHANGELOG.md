@@ -2,6 +2,24 @@
 
 Development notes, newest first. Older entries describe the app as it was then, and mention builds and reports that are not in this repository.
 
+## 8.10.0 preview 120 | Frosted glass
+
+The bar and the answer card are now see-through, with a soft live blur behind them, in both themes. Text stays solid enough to read over any page. Windows draws the blur, and DeskPilot never receives those pixels. While a task runs, clicks still go through to the page.
+
+The glass needs Windows 11. The bar and card are solid when "Transparency effects" is off in Windows, in high contrast, or on older versions.
+
+The README has new recordings and pictures.
+
+## 8.10.0 preview 119 | The bar stays, answers float
+
+The small bar is always on screen and never opens the chat by itself. While DeskPilot works, the same bar in the same place shows what it is doing. The history is still one click away, under the chat icon. Esc on an idle bar no longer hides it.
+
+Answers now appear on a card over your apps. It goes where it covers the least, and never over the bar. Drag it anywhere, and the next answer opens there too. It never takes the keyboard. It shows bold text, code, lists and headings instead of their marks, scrolls when the answer is long, and has copy and close buttons. Choosing where to put it only looks at how busy the screen is, on your computer. That picture is not kept or sent. The card leaves the screen when the next task starts. A message about a fault stays until you close it.
+
+Settings has a Theme choice: Dark, Light or System. Dark is the default. The bar, the answer card, the history and the guidance marks always match. The choice is kept in one small file on your computer, `%LOCALAPPDATA%\DeskPilot\look.txt`, and is remembered when you reopen DeskPilot.
+
+A click on the working bar now always pauses the task in Robot mode. Before, a click made at the same moment as one of DeskPilot's own clicks was lost.
+
 ## 8.10.0 preview 118 | Haiku replies are no longer thrown away
 
 With Haiku in Robot mode, a reply that has a sentence before its commands, or a single command without a list, is now used. Before, DeskPilot threw the whole reply away and could stop after several in a row, mostly on long forms. This depends on the shape of the reply, not on the website, so it applies to every page. The commands go through the same checks as before. A reply with no commands is still refused and asked for again. Results: [validation](docs/VALIDATION.md).

@@ -22,7 +22,7 @@ internal abstract class GlassLayer:Form
         StartPosition=FormStartPosition.Manual;AutoScaleMode=AutoScaleMode.None;
         Size=new Size(1,1);
     }
-    protected void Present(Rectangle rect,Action<Graphics> render){
+    protected void Present(Rectangle rect,Action<Graphics> render,byte alpha=255){
         if(IsDisposed||rect.Width<=0||rect.Height<=0)return;
         using var frame=new Bitmap(rect.Width,rect.Height,PixelFormat.Format32bppPArgb);
         using(var g=Graphics.FromImage(frame)){
@@ -36,7 +36,7 @@ internal abstract class GlassLayer:Form
             obj=frame.GetHbitmap(Color.FromArgb(0));
             prev=SelectObject(dc,obj);
             var origin=rect.Location;var size=rect.Size;var source=Point.Empty;
-            var blend=new Blend{Alpha=255,Format=1};
+            var blend=new Blend{Alpha=alpha,Format=1};
             if(!UpdateLayeredWindow(Handle,0,ref origin,ref size,dc,ref source,0,ref blend,2))
                 throw new InvalidOperationException("Unable to display the visual guide.");
         }finally{

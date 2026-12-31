@@ -11,7 +11,7 @@ internal sealed class ConversationView:Panel
     readonly Font copy=Flight.Face(11);
     public ConversationView(){
         BackColor=Flight.Base;DoubleBuffered=true;AutoScroll=true;AccessibleName="Conversation";
-        HandleCreated+=(_,_)=>SetWindowTheme(Handle,"DarkMode_Explorer",null);
+        HandleCreated+=(_,_)=>SetWindowTheme(Handle,Look.Scrollbars,null);
     }
     public void ClearMessages(){
         foreach(var row in rows)row.body.Dispose();
@@ -20,7 +20,7 @@ internal sealed class ConversationView:Panel
     public void Append(string type,string text){
         bool user=type is "YOU" or "RESUMING";
         var t=new RichTextBox{Font=copy,ReadOnly=true,DetectUrls=false,TabStop=true,ScrollBars=RichTextBoxScrollBars.None,
-            BorderStyle=BorderStyle.None,BackColor=user?Flight.Active:Flight.Base,ForeColor=Flight.Ink,Text=text.Trim(),
+            BorderStyle=BorderStyle.None,BackColor=user?Flight.Active:Flight.Base,ForeColor=Flight.Ink,Text=user?text.Trim():Markup.Plain(text),
             AccessibleName=user?"You":type is "HAIKU" or "TERRA"?"DeskPilot":type,ShortcutsEnabled=true,WordWrap=true};
         t.MouseWheel+=(_,e)=>{
             if(e is HandledMouseEventArgs mouse)mouse.Handled=true;

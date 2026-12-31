@@ -182,22 +182,18 @@ static class Checks
         if(args is ["--pace-check"]){Task.Run(NaturalPaceChecks.Run).GetAwaiter().GetResult();return 0;}
         if(args is ["--forecast-check"])return TaskForecastChecks.Session().GetAwaiter().GetResult();
         if(args is ["--badge-preview",var output]){
-            using var sheet=new Bitmap(714,248);
+            Look.Choose(output.Contains("light")?Theme.Light:Theme.Dark);
+            using var sheet=new Bitmap(560,196);
             using var gfx=Graphics.FromImage(sheet);
             gfx.Clear(Color.FromArgb(241,243,248));
-            string[] stages=["Planning","Typing","Rechecking","Selecting","Dragging","Reviewing"];
-            for(int i=0;i<stages.Length;i++){
-                var beforeDraw=gfx.Save();
-                gfx.TranslateTransform(15+i%3*231,8+i/3*70);
-                WorkingBadge.Draw(gfx,new Size(218,61),null,i%3+1,stages[i]);
-                gfx.Restore(beforeDraw);
-            }
-            gfx.TranslateTransform(15,153);
-            WorkingBadge.Draw(gfx,new Size(298,68),"Press "+Workspace.PickerShortcut,1);
-            gfx.TranslateTransform(315,0);
-            WorkingBadge.Draw(gfx,new Size(298,68),null,2,"Planning","~2m 12s left");
+            var steps=new (string Text,string? Left)[]{("Planning",null),("Typing",null),("Scrolling",null),("Checking","~2m 12s left")};
+            for(int i=0;i<steps.Length;i++)
+                WorkingBadge.Draw(gfx,new Rectangle(28+i%2*268,24+i/2*84,236,42),1,null,i%3+1,steps[i].Text,steps[i].Left);
             sheet.Save(output,System.Drawing.Imaging.ImageFormat.Png);return 0;
         }
+        if(args is ["--bar-check",..]){Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);Application.EnableVisualStyles();return AnswerTrial.Bar(args.ElementAtOrDefault(1));}
+        if(args is ["--answer-check"]){Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);return AnswerTrial.Check();}
+        if(args is ["--answer-preview",var pictures]){AnswerTrial.Preview(pictures);return 0;}
         if(args is ["--delivery-check",var speed]&&speed is "human" or "robot")
             return DeliveryTrial.Run(speed=="robot"?Pace.Robot:Pace.Humanized);
         if(args is ["--detour-check",var motion,..]&&motion is "human" or "robot")
@@ -323,6 +319,7 @@ static class Checks
         if(args is ["--settings-check"]){Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);Application.EnableVisualStyles();return UiTrial.HiddenSettings();}
         if(args is ["--input-check",..])return InputTrial.Main();
         if(args is ["--browser-check",..])return BrowserTrial.Main(args[1..]);
+        AnswerTrial.Rules();
         TransferChecks.Run();
         Check(VisionSession.ActivityFor("type")=="Typing"&&VisionSession.ActivityFor("capture")=="Selecting"&&
             VisionSession.ActivityFor("sample private information")=="Checking","robot activity labels never display the input content");

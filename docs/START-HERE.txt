@@ -1,4 +1,4 @@
-DeskPilot 8.10.0 preview 118 | Academic robotics build for Windows x64
+DeskPilot 8.10.0 preview 120 | Academic robotics build for Windows x64
 
 Settings has two main choices, Mode and Model. Robot is the default and
 skips simulated delays. Human uses a natural pace and a time estimate.

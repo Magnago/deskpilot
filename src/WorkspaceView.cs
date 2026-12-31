@@ -17,6 +17,18 @@ internal sealed partial class Workspace
         0=>Pace.Humanized,1=>Pace.Robot,_=>throw new InvalidOperationException("Choose a mode.")};
     internal bool AutoEstimate=>SelectedPace==Pace.Humanized;
     internal bool DraftCorrections=>SelectedPace==Pace.Humanized&&draftCorrections.Checked;
+    readonly ChoiceStrip look=new("Theme",(int)Look.Choice,"Dark","Light","System");
+    void ApplyLook(){
+        if(IsDisposed)return;
+        if(Look.Repainted)Look.Repaint(this);
+        if(!tucked)Opacity=Look.Body;
+        if(log.IsHandleCreated)ConversationView.SetWindowTheme(log.Handle,Look.Scrollbars,null);
+        if(feed.IsHandleCreated)ConversationView.SetWindowTheme(feed.Handle,Look.Scrollbars,null);
+        DescribeSettings();SyncPlate();UpdateWorking();Invalidate(true);
+    }
+    void FollowWindows(object? sender,Microsoft.Win32.UserPreferenceChangedEventArgs e){
+        if(IsHandleCreated&&!IsDisposed)try{BeginInvoke(Look.Refresh);}catch(InvalidOperationException){/* Closing. */}
+    }
     bool advanced;
     readonly FlightButton more=new("Advanced",soft:true);
     readonly Label modeHint=Description("Mode description"),modelHint=Description("Model description"),
@@ -51,7 +63,7 @@ internal sealed partial class Workspace
     readonly FlightSwitch pin=new("Always on top"),cues=new("Visual guides");
     readonly ConversationView feed=new();
     readonly ToolTip hints=new(){InitialDelay=450,ReshowDelay=150,AutoPopDelay=7000};
-    readonly Label[] settingsLabels=new[]{"Model","Inference","Mode","Live vision","Time limit"}.Select(t=>new Label{
+    readonly Label[] settingsLabels=new[]{"Model","Inference","Mode","Live vision","Time limit","Theme"}.Select(t=>new Label{
         Text=t,TextAlign=ContentAlignment.MiddleLeft,BackColor=Flight.Base,ForeColor=Flight.Soft,Font=Flight.Face(10,true)}).ToArray();
     readonly Label prefsLabel=new(){Text="Settings",Font=Flight.Face(12,true),ForeColor=Flight.Ink,BackColor=Flight.Base,TextAlign=ContentAlignment.MiddleLeft};
     readonly Label keysLabel=new(){Text="Enter to send    ·    Shift + Enter for a new line    ·    Esc to stop",Font=Flight.Face(9),ForeColor=Flight.Dim,
@@ -94,14 +106,14 @@ internal sealed partial class Workspace
         input.Scrolled+=()=>{if(input.LineTotal>Most)Invalidate(ScrollTrack);};
         glide.Tick+=(_,_)=>GlideStep();
         log.AccessibleName="Activity log";log.BackColor=Flight.Base;log.ForeColor=Flight.Ink;log.Font=Flight.Face(10);
-        log.HandleCreated+=(_,_)=>ConversationView.SetWindowTheme(log.Handle,"DarkMode_Explorer",null);
+        log.HandleCreated+=(_,_)=>ConversationView.SetWindowTheme(log.Handle,Look.Scrollbars,null);
         foreach(var b in new Control[]{talk,details,min,exit,fold,close,chrome,pin,meter})b.BackColor=Flight.Base;
         status.ForeColor=Flight.Soft;status.Font=Flight.Face(9.5f,true);
         meter.ForeColor=Flight.Dim;meter.Font=Flight.Face(9);meter.TextAlign=ContentAlignment.MiddleLeft;
         meter.TextChanged+=(_,_)=>hints.SetToolTip(meter,meter.Text);
         status.TextChanged+=(_,_)=>hints.SetToolTip(status,status.Text);
         send.TabIndex=1;chatButton.TabIndex=2;settings.TabIndex=3;
-        Controls.AddRange([input,send,chatButton,settings,workingText,status,pause,close,log,feed,talk,details,fold,meter,screenshots,modePicker,provider,modeHint,modelHint,summary,more,inference,estimate,draftCorrections,video,duration,cues,chrome,autoWindow,pin,autoMode,autoInfo,autoContext,contextInfo,min,exit,prefsLabel,keysLabel,..settingsLabels]);
+        Controls.AddRange([input,send,chatButton,settings,workingText,status,pause,close,log,feed,talk,details,fold,meter,screenshots,modePicker,provider,look,modeHint,modelHint,summary,more,inference,estimate,draftCorrections,video,duration,cues,chrome,autoWindow,pin,autoMode,autoInfo,autoContext,contextInfo,min,exit,prefsLabel,keysLabel,..settingsLabels]);
         foreach(var b in new[]{chatButton,settings,send,fold,min,exit})hints.SetToolTip(b,b.Text);
 
         hints.SetToolTip(video,"Hybrid, Sheet and Frames use Windows live capture with a system border. Snapshots captures one view at a time. All modes use Windows mouse and keyboard input.");
@@ -125,6 +137,10 @@ internal sealed partial class Workspace
             ArrangeView();
         };
         draftCorrections.Enabled=AutoEstimate;
+        hints.SetToolTip(look,"Colours of the bar, the answers and the guides. System follows Windows.");
+        look.SelectionChanged+=()=>Look.Choose((Theme)look.SelectedIndex);
+        Look.Changed+=ApplyLook;Microsoft.Win32.SystemEvents.UserPreferenceChanged+=FollowWindows;
+        Disposed+=(_,_)=>{Look.Changed-=ApplyLook;Microsoft.Win32.SystemEvents.UserPreferenceChanged-=FollowWindows;};
         modePicker.SelectionChanged+=()=>{
             draftCorrections.Enabled=modePicker.Enabled&&AutoEstimate;
             DescribeSettings();
@@ -146,7 +162,7 @@ internal sealed partial class Workspace
             contextInfo.Text=autoContext.Checked?AutoContextHint:"Select window, then press "+PickerShortcut+" in that app.";
             ArrangeView();
         };
-        hints.SetToolTip(pin,"Keep the idle bar above other windows");
+        hints.SetToolTip(pin,"Keep the bar above other windows");
         hints.SetToolTip(this,"Drag to move   ·   Double-click the plane to center");
         chatButton.Click+=(_,_)=>ShowDrawer(drawer is Drawer.Chat or Drawer.Activity?Drawer.None:Drawer.Chat);
         settings.Click+=(_,_)=>ShowDrawer(drawer==Drawer.Settings?Drawer.None:Drawer.Settings);
@@ -172,6 +188,7 @@ internal sealed partial class Workspace
         Resize+=(_,_)=>{if(!arranging&&initialized&&WindowState==FormWindowState.Normal)ArrangeView();};
         DpiChanged+=(_,_)=>BeginInvoke(()=>{ArrangeView();feed.Arrange();});
         FormClosed+=(_,_)=>{pulse.Dispose();glide.Dispose();plate.Conceal();hints.Dispose();appIcon.Dispose();};
+        Opacity=Look.Body;
         initialized=true;
         ArrangeView();
     }
@@ -179,7 +196,7 @@ internal sealed partial class Workspace
         drawer=next;
         if(next!=Drawer.Settings)advanced=false;
         else DescribeSettings();
-        if(next==Drawer.Chat)unread=false;
+        if(next==Drawer.Chat){unread=false;answer?.Dismiss();}
         ArrangeView();
         if(next==Drawer.Chat)feed.Arrange();
         if(next==Drawer.Activity){log.SelectionStart=log.TextLength;log.ScrollToCaret();}
@@ -189,36 +206,40 @@ internal sealed partial class Workspace
     void UpdateWorking(){
         if(running==null||IsDisposed||!IsHandleCreated)return;
         var elapsed=Environment.TickCount64-busyStart;
-        var waiting=running.IsCancellationRequested?(pausing?"Pausing…":"Stopping…"):
-            selecting?"Press "+PickerShortcut:null;
+        var waiting=running.IsCancellationRequested?(pausing?"Pausing…":"Stopping…"):null;
         string? left=waiting==null?forecast?.Caption:null;
         workingText.Text=waiting==null?left??WorkingBadge.Caption(elapsed):"Waiting";
-        if(Desktop.InFront(Handle)||badgeFailed){Tuck(false);working.Dismiss();return;}
-        try{working.UpdateView(Screen.FromControl(this).WorkingArea,DeviceDpi,elapsed,waiting,chat?.Activity??"Starting",left);Tuck(!selecting);}
+        if(Desktop.InFront(Handle)||badgeFailed||selecting){Tuck(false);working.Dismiss();return;}
+        try{working.UpdateView(RestingPlace(),DeviceDpi,elapsed,waiting,chat?.Activity??"Starting",left);Tuck(true);}
         catch(Exception e)when(e is InvalidOperationException or System.Runtime.InteropServices.ExternalException){
             // An unavailable overlay should not end a task or steal focus.
             working.Dismiss();badgeFailed=true;Tuck(false);
         }
     }
-    // The badge stands in for the bar during a task, so only one is ever visible.
-    // The window keeps its handle and taskbar button. Activating it brings it back.
-    // Choosing a window by hand has no Esc shortcut, so the bar stays for that.
+    // Where the closed, empty bar sits.
+    Rectangle RestingPlace(){
+        var work=Screen.FromControl(this).WorkingArea;
+        var size=new Size(Math.Min(D(Slim),work.Width-D(16)),D(42));
+        return DockBounds(work,size,D(18),centered?null:new(anchor.X-size.Width/2,anchor.Y));
+    }
+    // The badge stands in for the bar during a task, in the same place, so there is always
+    // exactly one. The window keeps its handle and taskbar button. Activating it brings it
+    // back. Choosing a window by hand has no Esc shortcut, so the bar stays for that.
     bool tucked;
     internal bool Tucked=>tucked;
     internal void Tuck(bool away){
         if(tucked==away||IsDisposed)return;
-        tucked=away;Opacity=away?0:1;
+        tucked=away;Opacity=away?0:Look.Body;
         if(away)plate.Conceal();else SyncPlate();
     }
     void StartRun(){
-        TopMost=false;ShowDrawer(Drawer.None);
+        TopMost=selecting&&pin.Checked;unread=false;ShowDrawer(Drawer.None);
         busyStart=Environment.TickCount64;badgeFailed=false;
         UpdateWorking();pulse.Start();
     }
-    void EndRun(bool keepTarget=false){
+    void EndRun(){
         pulse.Stop();working.Dismiss();Tuck(false);TopMost=pin.Checked;
-        unread=keepTarget;
-        ShowDrawer(keepTarget?Drawer.None:Drawer.Chat);
+        ShowDrawer(Drawer.None);
     }
     int Cluster(bool sending)=>D(8)+D(28)*2+D(2)+(sending?D(34):0);
     // One line while it fits. Longer requests use the whole width with the buttons below.
@@ -253,7 +274,7 @@ internal sealed partial class Workspace
             barHeight=stacked?D(11)+h+D(41):D(42);
             stateHeight=Busy?D(44):0;
             int top=barHeight+stateHeight;
-            int body=prefs?D(advanced?424:250):drawer==Drawer.Chat?Math.Clamp(feed.MeasureHeight(width-D(22))+D(104),D(210),D(396)):chatOpen?D(396):0;
+            int body=prefs?D(advanced?424:297):drawer==Drawer.Chat?Math.Clamp(feed.MeasureHeight(width-D(22))+D(104),D(210),D(396)):chatOpen?D(396):0;
             body=Math.Min(body,Math.Max(0,work.Height-top-D(32)));
             int tall=top+body;
             radius=stacked||drawer!=Drawer.None||Busy?D(20):tall/2f;
@@ -300,6 +321,8 @@ internal sealed partial class Workspace
             At(settingsLabels[0],D(24),yModel,D(94),D(34),basic);
             At(provider,x,yModel+Math.Max(0,(D(34)-provider.PreferredHeight)/2),span,provider.PreferredHeight,basic);
             At(modelHint,x+D(4),yModel+D(35),span-D(4),D(24),basic);
+            At(settingsLabels[5],D(24),top+D(189),D(94),D(36),basic);
+            At(look,x,top+D(189),span,D(36),basic);
             At(summary,D(24),tall-D(49),width-D(174),D(36),basic);
 
             // Keep the less frequently used controls on their own page.
@@ -401,10 +424,10 @@ internal sealed partial class Workspace
             var track=ScrollTrack;
             float size=Math.Max(D(18),track.Height*Most/(float)total);
             float at=(track.Height-size)*Math.Min(1,input.FirstLine/(float)(total-Most));
-            Flight.Fill(g,new(track.X,track.Y+at,D(3),size),D(2),Flight.Hex(0x5a5a78));
+            Flight.Fill(g,new(track.X,track.Y+at,D(3),size),D(2),Look.Pick(0x5a5a78,0xb9b5d0));
         }
         if(plateFailed){
-            using var edge=new Pen(Flight.Hex(0x5d5a80),Math.Max(1.4f,DeviceDpi/75f));
+            using var edge=new Pen(Look.Pick(0x5d5a80,0xcfcbe2),Math.Max(1.4f,DeviceDpi/75f));
             using var path=Flight.Round(new(1,1,Width-2,Height-2),radius);
             g.DrawPath(edge,path);
         }

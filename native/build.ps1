@@ -7,6 +7,6 @@ $out = Join-Path $PSScriptRoot 'obj'
 New-Item -Path $out -ItemType Directory -Force | Out-Null
 Push-Location $out
 try {
-    & cl.exe /nologo /std:c++20 /O2 /EHsc /MT /LD /permissive- /W3 /Fe:DeskCapture.dll ..\Capture.cpp /link windowsapp.lib d3d11.lib dwmapi.lib runtimeobject.lib user32.lib /DYNAMICBASE /NXCOMPAT
+    & cl.exe /nologo /std:c++20 /O2 /EHsc /MT /LD /permissive- /W3 /Fe:DeskCapture.dll ..\Capture.cpp ..\Glass.cpp /link windowsapp.lib coremessaging.lib d3d11.lib dwmapi.lib runtimeobject.lib user32.lib /DYNAMICBASE /NXCOMPAT
     if ($LASTEXITCODE) {throw 'DeskCapture build failed'}
 } finally {Pop-Location}

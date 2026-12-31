@@ -50,7 +50,7 @@ function Invoke-BuildCheck([string]$Name,[string]$Program,[string[]]$Options) {
 }
 
 $files = @('README.md','CHANGELOG.md','CONTRIBUTING.md','SECURITY.md','LICENSE','docs/START-HERE.txt','docs/VALIDATION.md','docs/ROADMAP.md','build.ps1','src/DeskPilot.csproj','src/DeskPilot.ico',
-           'tests/DeskPilot.Tests.csproj','native/Capture.cpp','native/build.ps1',
+           'tests/DeskPilot.Tests.csproj','native/Capture.cpp','native/Glass.cpp','native/build.ps1',
            'study/letter_pairs/counts.json','study/letter_pairs/aggregate.py','study/letter_pairs/generate.py')
 foreach ($dir in 'src','tests') {
     $files += @(Get-ChildItem -File -LiteralPath "$root\$dir" -Filter '*.cs' | ForEach-Object { "$dir/$($_.Name)" })

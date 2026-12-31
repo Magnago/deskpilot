@@ -6,9 +6,18 @@ namespace DeskPilot;
 static class Flight
 {
     public static Color Hex(int rgb)=>Color.FromArgb(255,Color.FromArgb(rgb));
-    public static readonly Color Shell=Hex(0x1c1c28),Base=Shell,Tile=Hex(0x282838),Edge=Hex(0x34344a),
-        Ink=Hex(0xf5f5ff),Soft=Hex(0xb2b4c9),Dim=Hex(0x9598b3),Violet=Hex(0xb5a6ff),Sky=Hex(0x79dcff),
-        Active=Hex(0x393454),Rose=Hex(0xffabbd),Mint=Hex(0x74e1c2);
+    public static Color Shell=>Look.Role(0);
+    public static Color Base=>Shell;
+    public static Color Tile=>Look.Role(1);
+    public static Color Edge=>Look.Role(2);
+    public static Color Ink=>Look.Role(3);
+    public static Color Soft=>Look.Role(4);
+    public static Color Dim=>Look.Role(5);
+    public static Color Violet=>Look.Role(6);
+    public static Color Sky=>Look.Role(7);
+    public static Color Active=>Look.Role(8);
+    public static Color Rose=>Look.Role(9);
+    public static Color Mint=>Look.Role(10);
     public static Font Face(float size,bool heavy=false)=>new(heavy?"Segoe UI Semibold":"Segoe UI",size,FontStyle.Regular,GraphicsUnit.Point);
     public static GraphicsPath Round(RectangleF box,float radius){
         var p=new GraphicsPath();
@@ -43,7 +52,7 @@ static class Flight
     [DllImport("user32.dll")] static extern bool DestroyIcon(nint h);
     public static Icon AppIcon(){
         using var b=new Bitmap(64,64);
-        using(var g=Graphics.FromImage(b)){g.SmoothingMode=SmoothingMode.AntiAlias;Fill(g,new(0,0,64,64),16,Shell);Plane(g,new(7,8,50,50));}
+        using(var g=Graphics.FromImage(b)){g.SmoothingMode=SmoothingMode.AntiAlias;Fill(g,new(0,0,64,64),16,Hex(0x1c1c28));Plane(g,new(7,8,50,50));}
         var h=b.GetHicon();
         try{using var i=Icon.FromHandle(h);return (Icon)i.Clone();}finally{DestroyIcon(h);}
     }
@@ -67,6 +76,7 @@ static class Flight
             case "min":g.DrawLine(p,5,12,19,12);break;
             case "quit":g.DrawLine(p,6,6,18,18);g.DrawLine(p,6,18,18,6);break;
             case "up":g.DrawLines(p,new PointF[]{new(5,15),new(12,8),new(19,15)});break;
+            case "check":p.Width=2.2f;g.DrawLines(p,new PointF[]{new(4,13),new(9.5f,18.5f),new(20,6.5f)});break;
             case "copy":
                 using(var box=Round(new(8,8,12,13),2))g.DrawPath(p,box);
                 g.DrawLines(p,new PointF[]{new(4,15),new(4,4),new(15,4)});break;
@@ -99,14 +109,14 @@ internal sealed class FlightButton:Button
         var g=e.Graphics;g.Clear(BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
         float d=DeviceDpi/96f;
         var r=new RectangleF(1,1,Width-2,Height-2);
-        var tone=Enabled?(Selected?Flight.Violet:hot?Flight.Ink:ForeColor):Flight.Hex(0x71738a);
+        var tone=Enabled?(Selected?Flight.Violet:hot?Flight.Ink:ForeColor):Look.Pick(0x71738a,0x9b99ae);
         if(glyph=="send"||Accent){
-            using var grad=new LinearGradientBrush(r,Enabled?(hot?Flight.Ink:Flight.Hex(0xd8ceff)):Flight.Edge,
-                Enabled?(down?Flight.Hex(0x8370ef):Flight.Hex(0xa294ff)):Flight.Tile,55);
+            using var grad=new LinearGradientBrush(r,Enabled?(hot?Look.Pick(0xf5f5ff,0xab9bff):Look.Pick(0xd8ceff,0x907cf6)):Flight.Edge,
+                Enabled?(down?Look.Pick(0x8370ef,0x4f38c4):Look.Pick(0xa294ff,0x6249dc)):Flight.Tile,55);
             using var s=Flight.Round(r,glyph=="send"?r.Height:9*d);g.FillPath(grad,s);
             tone=Enabled?Flight.Base:Flight.Dim;
         }else if(Selected||soft||hot&&Enabled){
-            Flight.Fill(g,r,glyph!=""?r.Height/2:10*d,Selected?Flight.Active:down?Flight.Edge:hot&&Enabled?Flight.Hex(0x303143):Flight.Tile);
+            Flight.Fill(g,r,glyph!=""?r.Height/2:10*d,Selected?Flight.Active:down?Flight.Edge:hot&&Enabled?Look.Pick(0x303143,0xe9e6f5):Flight.Tile);
         }
         if(glyph!=""){
             float side=Math.Min(21*d,Height*(glyph=="send"?.56f:.62f));
@@ -230,7 +240,7 @@ internal sealed class PromptBox:TextBox
         if(m.Msg is 0x100 or 0x102||m.Msg==0x200&&((long)m.WParam&1)!=0)Scrolled?.Invoke();
         if(m.Msg is not (0x000f or 0x0318) || TextLength!=0 || IsDisposed || !IsHandleCreated)return;
         using var g=m.Msg==0x318&&m.WParam!=0?Graphics.FromHdc(m.WParam):CreateGraphics();
-        TextRenderer.DrawText(g,AccessibleDescription,Font,new Rectangle(1,0,Width-1,Height),Flight.Dim,
+        TextRenderer.DrawText(g,AccessibleDescription,Font,new Rectangle(1+3*DeviceDpi/96,0,Width-1-3*DeviceDpi/96,Height),Flight.Dim,
             TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);
     }
 }

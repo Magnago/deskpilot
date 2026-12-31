@@ -38,7 +38,7 @@ internal static class UiTrial
         view.Tuck(true);
         Check(view.Tucked&&view.Opacity==0,"the bar gives way to the status badge during a task");
         view.Tuck(false);
-        Check(!view.Tucked&&view.Opacity==1,"the bar returns after a task");
+        Check(!view.Tucked&&view.Opacity>.5,"the bar returns after a task");
         Check(view.Controls.OfType<ComboBox>().Count()==1&&models.DropDownStyle==ComboBoxStyle.DropDownList&&
             models.Items.Cast<string>().SequenceEqual(["Terra · Medium","Haiku · Medium","Haiku API"]),"single dropdown contains all three models");
         Check(buttons.Select(b=>b.Text).SequenceEqual(["Human","Robot"])&&buttons[1].Selected&&view.SelectedPace==Pace.Robot&&

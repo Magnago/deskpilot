@@ -10,6 +10,7 @@ static class Program
         using var instance=new InstanceGate(InstanceGate.Slot(args));
         if(!instance.Primary)return;
         ApplicationConfiguration.Initialize();
+        Look.Remember(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DeskPilot","look.txt"));
         using Form form=new Workspace();
         if(args.Contains("--evaluation"))form.Text+="   [test]";
         form.Shown+=(_,_)=>instance.Listen(()=>{

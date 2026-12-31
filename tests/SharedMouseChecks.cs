@@ -48,9 +48,15 @@ internal static class SharedMouseChecks
             Check(SharedMouse.At==new Point(222,111)&&!mouse.Withhold(Move,new(1,1))&&mouse.Withhold(Down,new(1,1))&&mouse.Withhold(Up,new(1,1)),"clicks wait from a click until its text is typed, movement does not");
         }
         Check(!mouse.Holding,"nothing is held after the text");
-        var badge=WorkingBadge.Face(new(100,100,194,54));
+        var badge=new Rectangle(106,105,236,42);
         mouse.Button(badge);
         Check(mouse.Withhold(Down,new(150,120))&&pressed==1&&mouse.Withhold(Up,new(150,120)),"a click on the badge pauses and does not reach the page");
+        real=new(150,120);
+        using(var borrowed=new SharedMouse.Hold()){
+            await borrowed.Take(default);real=new(500,400);
+            Check(mouse.Withhold(Down,real)&&pressed==2&&mouse.Withhold(Up,real),"a click on the badge counts while a step borrows the pointer");
+        }
+        pressed=1;
         Check(!mouse.Withhold(Down,new(150,190))&&pressed==1&&!mouse.Withhold(Up,new(150,190)),"clicks beside the badge are ordinary");
         using var cancel=new CancellationTokenSource(60);bool ended=false;
         try{await mouse.Quiet(400,cancel.Token);}catch(OperationCanceledException){ended=true;}

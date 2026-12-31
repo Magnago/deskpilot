@@ -100,10 +100,10 @@ static class Sites {
                 var spot=new Point(face.X+face.Width/2,face.Y+face.Height/2);
                 Cursor.Position=spot;await Task.Delay(30);
                 mouse_event(2,0,0,0,0x4450);await Task.Delay(45);mouse_event(4,0,0,0,0x4450);
-                Is(!face.IsEmpty&&await Until(()=>status.Text=="Paused"&&view.Opacity==1,8),"a click on the badge pauses and brings the bar back");
+                Is(!face.IsEmpty&&await Until(()=>status.Text=="Paused"&&view.Opacity>.5,8),"a click on the badge pauses and brings the bar back");
             }else{
                 Desktop.SetForegroundWindow(view.Handle);view.Activate();
-                Is(await Until(()=>view.Opacity==1,5),"opening DeskPilot brings the bar back");
+                Is(await Until(()=>view.Opacity>.5,5),"opening DeskPilot brings the bar back");
             }
             box.Text="Change it to 5 people and the morning session.";Press(send);
             await Until(()=>record.Text.Contains("New direction added"),15);
@@ -128,7 +128,7 @@ static class Sites {
         var where=Cursor.Position;int posts=await Posts();string before=record.Text;
         await Task.Delay(4000);
         Is(Cursor.Position==where&&await Posts()==posts&&record.Text==before,"nothing moves while paused");
-        Is(pause.Enabled&&pause.Text=="Resume"&&view.Opacity==1,"Resume is offered and the bar is back");
+        Is(pause.Enabled&&pause.Text=="Resume"&&view.Opacity>.5,"Resume is offered and the bar is back");
         Press(pause);
         Is(await Until(()=>status.Text=="Ready for a follow-up"||status.Text=="Session ended",90),"the resumed task finishes");
         await Task.Delay(300);

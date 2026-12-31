@@ -17,7 +17,7 @@ DeskPilot looks at the window you choose, decides the next step with an AI model
 
 <img src="docs/images/demo-form.gif" alt="DeskPilot fills in a registration form in Chrome and reports the reference number" width="860">
 
-<sub>Robot mode completing a sample form from one sentence. Shown at 2x speed. The real run took 21 seconds.</sub>
+<sub>Robot mode completing a sample form from one sentence. Shown at 2x speed. The real run took 22 seconds with Haiku Medium.</sub>
 
 </div>
 
@@ -25,7 +25,7 @@ DeskPilot looks at the window you choose, decides the next step with an AI model
 
 - **Works on what you see.** No browser extension, page scripts or per-site setup.
 - **Checks its own work.** It looks again after acting, and tells you when it could not confirm a result.
-- **You stay in charge.** In Robot mode you can keep using the mouse while it works. Click its badge, type a change, and it carries on with it. Press <kbd>Esc</kbd> and it stops.
+- **You stay in charge.** In Robot mode you can keep using the mouse while it works. Click its bar, type a change, and it carries on with it. Press <kbd>Esc</kbd> and it stops.
 - **Bring your own model.** Use Codex with a ChatGPT account, Claude Code, or an Anthropic API key.
 - **Small and native.** C# and a little C++, with no third-party NuGet packages.
 
@@ -76,9 +76,25 @@ dotnet run --project src -c Release
 
 More detail is in the [user guide](docs/START-HERE.txt).
 
+## The look
+
+The small bar is always there, and answers appear on a card over your apps. Both are frosted glass, so you can still see what is behind them. Choose Dark, Light or System under Settings.
+
+<img src="docs/images/answer.png" alt="The DeskPilot bar and an answer card over a colourful desktop, in the dark and the light theme" width="860">
+
+Drag the card anywhere, scroll it, copy the text or close it. While DeskPilot works, the bar says what is happening:
+
+<img src="docs/images/badge.png" alt="The DeskPilot bar while it is planning, typing, scrolling and checking" width="560">
+
+The chat never opens by itself. Earlier answers are one click away, under the chat icon:
+
+<img src="docs/images/history.png" alt="The DeskPilot chat history with earlier answers" width="460">
+
+<sub>The glass needs Windows 11 with "Transparency effects" on. Otherwise the bar and the card are solid.</sub>
+
 ## Two modes
 
-<img src="docs/images/settings.png" alt="DeskPilot settings with Mode and Model" align="right" width="380">
+<img src="docs/images/settings.png" alt="DeskPilot settings with Mode, Model and Theme" align="right" width="380">
 
 **Robot** is the default. It goes as fast as the apps and the model allow. Use it for real work, above all on websites.
 
@@ -87,10 +103,6 @@ More detail is in the [user guide](docs/START-HERE.txt).
 The newest website fixes are in Robot mode only, including drag and drop, exact links and pages that shift.
 
 <br clear="right">
-
-While it works, the bar gives way to a small badge that says what DeskPilot is doing:
-
-<img src="docs/images/badge.png" alt="DeskPilot Robot status badges" width="560">
 
 ## How it works
 
