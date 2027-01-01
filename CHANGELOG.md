@@ -2,6 +2,12 @@
 
 Development notes, newest first. Older entries describe the app as it was then, and mention builds and reports that are not in this repository.
 
+## 8.10.0 preview 121 | Solid again, and always on top
+
+The frosted glass from preview 120 is gone. The bar and the answer card are solid and share one colour in each theme.
+
+The bar now stays above other windows after a task. Before, it gave up its place while a task ran, and Windows did not let it return when another app was in front. It then disappeared behind the next window you opened, and only the answer card stayed visible. While a task runs, clicks still go through to the page.
+
 ## 8.10.0 preview 120 | Frosted glass
 
 The bar and the answer card are now see-through, with a soft live blur behind them, in both themes. Text stays solid enough to read over any page. Windows draws the blur, and DeskPilot never receives those pixels. While a task runs, clicks still go through to the page.

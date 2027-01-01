@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <Version>8.10.0-preview.120</Version>
+    <Version>8.10.0-preview.121</Version>
     <ApplicationIcon>DeskPilot.ico</ApplicationIcon>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
@@ -16,7 +16,7 @@
     <InternalsVisibleTo Include="DeskPilot.Tests" />
   </ItemGroup>
   <Target Name="BuildCapture" BeforeTargets="PrepareForBuild"
-          Inputs="$(MSBuildProjectDirectory)\..\native\Capture.cpp;$(MSBuildProjectDirectory)\..\native\Glass.cpp;$(MSBuildProjectDirectory)\..\native\build.ps1"
+          Inputs="$(MSBuildProjectDirectory)\..\native\Capture.cpp;$(MSBuildProjectDirectory)\..\native\build.ps1"
           Outputs="$(MSBuildProjectDirectory)\..\native\obj\DeskCapture.dll">
     <Exec Command="pwsh -NoProfile -File &quot;$(MSBuildProjectDirectory)\..\native\build.ps1&quot;" />
   </Target>

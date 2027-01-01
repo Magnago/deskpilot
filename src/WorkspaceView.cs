@@ -20,8 +20,7 @@ internal sealed partial class Workspace
     readonly ChoiceStrip look=new("Theme",(int)Look.Choice,"Dark","Light","System");
     void ApplyLook(){
         if(IsDisposed)return;
-        if(Look.Repainted)Look.Repaint(this);
-        if(!tucked)Opacity=Look.Body;
+        Look.Repaint(this);
         if(log.IsHandleCreated)ConversationView.SetWindowTheme(log.Handle,Look.Scrollbars,null);
         if(feed.IsHandleCreated)ConversationView.SetWindowTheme(feed.Handle,Look.Scrollbars,null);
         DescribeSettings();SyncPlate();UpdateWorking();Invalidate(true);
@@ -178,17 +177,17 @@ internal sealed partial class Workspace
         hints.SetToolTip(screenshots,"View, save or discard screenshots before ending this session");
         min.Click+=(_,_)=>{ShowDrawer(Drawer.None);WindowState=FormWindowState.Minimized;};
         exit.Click+=(_,_)=>Close();
-        pin.CheckedChanged+=(_,_)=>TopMost=pin.Checked&&running==null;
+        pin.CheckedChanged+=(_,_)=>Raise(pin.Checked);
         pulse.Tick+=(_,_)=>{
             Invalidate(new Rectangle(D(12),barHeight,D(27),stateHeight));
             UpdateWorking();
         };
         SetupGuide();Disposed+=(_,_)=>{working.Dispose();plate.Dispose();};
         Shown+=(_,_)=>{ArrangeView();input.Focus();};
+        Deactivate+=(_,_)=>{if(running!=null&&IsHandleCreated)BeginInvoke(UpdateWorking);}; // Never over the page.
         Resize+=(_,_)=>{if(!arranging&&initialized&&WindowState==FormWindowState.Normal)ArrangeView();};
         DpiChanged+=(_,_)=>BeginInvoke(()=>{ArrangeView();feed.Arrange();});
         FormClosed+=(_,_)=>{pulse.Dispose();glide.Dispose();plate.Conceal();hints.Dispose();appIcon.Dispose();};
-        Opacity=Look.Body;
         initialized=true;
         ArrangeView();
     }
@@ -213,7 +212,7 @@ internal sealed partial class Workspace
         try{working.UpdateView(RestingPlace(),DeviceDpi,elapsed,waiting,chat?.Activity??"Starting",left);Tuck(true);}
         catch(Exception e)when(e is InvalidOperationException or System.Runtime.InteropServices.ExternalException){
             // An unavailable overlay should not end a task or steal focus.
-            working.Dismiss();badgeFailed=true;Tuck(false);
+            working.Dismiss();badgeFailed=true;Raise(false);Tuck(false);
         }
     }
     // Where the closed, empty bar sits.
@@ -229,16 +228,24 @@ internal sealed partial class Workspace
     internal bool Tucked=>tucked;
     internal void Tuck(bool away){
         if(tucked==away||IsDisposed)return;
-        tucked=away;Opacity=away?0:Look.Body;
+        tucked=away;Opacity=away?0:1;
         if(away)plate.Conceal();else SyncPlate();
     }
+    // The bar stays on top during a task too. It is invisible then, and lets clicks through.
+    // Windows ignores a program that asks for this while another one is in front, so a bar
+    // that gave up its place would stay behind the page when the task ends.
+    void Raise(bool above){
+        if(TopMost!=above)TopMost=above;
+        if(above&&IsHandleCreated)SetWindowPos(Handle,-1,0,0,0,0,3|0x10); // First among those on top, without taking the front.
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetWindowPos(nint window,nint after,int x,int y,int w,int h,uint flags);
     void StartRun(){
-        TopMost=selecting&&pin.Checked;unread=false;ShowDrawer(Drawer.None);
+        Raise(pin.Checked);unread=false;ShowDrawer(Drawer.None);
         busyStart=Environment.TickCount64;badgeFailed=false;
         UpdateWorking();pulse.Start();
     }
     void EndRun(){
-        pulse.Stop();working.Dismiss();Tuck(false);TopMost=pin.Checked;
+        pulse.Stop();working.Dismiss();Raise(pin.Checked);Tuck(false);
         ShowDrawer(Drawer.None);
     }
     int Cluster(bool sending)=>D(8)+D(28)*2+D(2)+(sending?D(34):0);

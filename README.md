@@ -17,7 +17,7 @@ DeskPilot looks at the window you choose, decides the next step with an AI model
 
 <img src="docs/images/demo-form.gif" alt="DeskPilot fills in a registration form in Chrome and reports the reference number" width="860">
 
-<sub>Robot mode completing a sample form from one sentence. Shown at 2x speed. The real run took 22 seconds with Haiku Medium.</sub>
+<sub>Robot mode completing a sample form from one sentence. Shown at 2x speed. The real run took 18 seconds with Haiku Medium.</sub>
 
 </div>
 
@@ -78,7 +78,7 @@ More detail is in the [user guide](docs/START-HERE.txt).
 
 ## The look
 
-The small bar is always there, and answers appear on a card over your apps. Both are frosted glass, so you can still see what is behind them. Choose Dark, Light or System under Settings.
+The small bar is always there, and answers appear on a card over your apps. Both stay above your other windows and share one solid colour. Choose Dark, Light or System under Settings.
 
 <img src="docs/images/answer.png" alt="The DeskPilot bar and an answer card over a colourful desktop, in the dark and the light theme" width="860">
 
@@ -89,8 +89,6 @@ Drag the card anywhere, scroll it, copy the text or close it. While DeskPilot wo
 The chat never opens by itself. Earlier answers are one click away, under the chat icon:
 
 <img src="docs/images/history.png" alt="The DeskPilot chat history with earlier answers" width="460">
-
-<sub>The glass needs Windows 11 with "Transparency effects" on. Otherwise the bar and the card are solid.</sub>
 
 ## Two modes
 

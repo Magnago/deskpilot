@@ -73,11 +73,9 @@ internal sealed class Card:IDisposable
     }
     internal Spot At(Point p)=>CloseButton.Contains(p)?Spot.Close:CopyButton.Contains(p)?Spot.Copy:Spot.None;
 
-    internal static void Paper(Graphics g,RectangleF box,float radius,float scale,Color? tint=null,double body=1){
+    internal static void Paper(Graphics g,RectangleF box,float radius,float scale,Color? tint=null){
         g.SmoothingMode=SmoothingMode.AntiAlias;
-        Color top=tint??Color.FromArgb((int)(252*body),Look.Pick(0x262636,0xffffff)),bottom=tint??Color.FromArgb((int)(250*body),Look.Pick(0x1b1b27,0xf1efff));
-        using(var shape=Flight.Round(box,radius))
-        using(var fill=new LinearGradientBrush(RectangleF.Inflate(box,1,1),top,bottom,68f))g.FillPath(fill,shape);
+        Flight.Fill(g,box,radius,tint??Flight.Shell); // The same colour as the bar.
         var rim=RectangleF.Inflate(box,-.5f*scale,-.5f*scale);
         using var line=new Pen(Look.Light?Color.FromArgb(64,72,58,150):Color.FromArgb(120,132,122,196),scale);
         using var outline=Flight.Round(rim,radius-.5f*scale);
@@ -96,9 +94,9 @@ internal sealed class Card:IDisposable
             Flight.Fill(g,fine,radius+i*.8f*scale,Color.FromArgb(11,20,18,42));
         }
     }
-    internal void Paint(Graphics g,int scroll=0,Spot hot=Spot.None,bool copied=false,bool near=false,double body=1){
+    internal void Paint(Graphics g,int scroll=0,Spot hot=Spot.None,bool copied=false,bool near=false){
         float D(float n)=>n*scale;
-        Paper(g,new(0,0,Size.Width,Size.Height),Radius,scale,null,body);
+        Paper(g,new(0,0,Size.Width,Size.Height),Radius,scale);
         if(caption){
             float side=D(23);
             Flight.Plane(g,new(D(20),D(14)+(text.LineHeight-side)/2,side,side));
@@ -201,7 +199,6 @@ internal sealed class AnswerCard:GlassLayer
             Present(area,g=>{
                 var face=new RectangleF(card.X-area.X,card.Y-area.Y,card.Width,card.Height);
                 Card.Shadow(g,face,radius,scale);
-                if(Look.Glass)Backplate.Hollow(g,face,radius);
             },alpha);
         }
         internal static Rectangle Around(Rectangle card,float scale){
@@ -209,7 +206,6 @@ internal sealed class AnswerCard:GlassLayer
         }
     }
     readonly Shade shade=new();
-    readonly Frost frost=new();
     readonly System.Windows.Forms.Timer motion=new(){Interval=12},life=new();
     readonly ToolTip hints=new(){InitialDelay=450};
     Card? card;
@@ -257,7 +253,6 @@ internal sealed class AnswerCard:GlassLayer
         if(!Visible)Show();
         Step();
         SetWindowPos(Handle,-1,0,0,0,0,3|0x10);SetWindowPos(shade.Handle,Handle,0,0,0,0,3|0x10);
-        frost.Follow(shade.Handle,area,card.Radius,.01f);
         if(!still)motion.Start();
         if(fleeting){life.Interval=Math.Clamp(4500+source.Length*55,6000,16000);life.Start();}
     }
@@ -284,7 +279,7 @@ internal sealed class AnswerCard:GlassLayer
         life.Stop();motion.Stop();leaving=false;
         if(card==null)return;
         card.Dispose();card=null;inside=dragging=false;
-        Hide();shade.Hide();frost.Conceal();
+        Hide();shade.Hide();
     }
     void Step(){
         if(card==null)return;
@@ -301,8 +296,7 @@ internal sealed class AnswerCard:GlassLayer
         var at=area;at.Offset(0,lower);
         byte alpha=(byte)Math.Round(255*shown);
         shade.Draw(at,now.Radius,scale,alpha);
-        Present(at,g=>now.Paint(g,scroll,hot,copied,inside,Look.Body),alpha);
-        frost.Follow(shade.Handle,at,now.Radius,alpha/255f);
+        Present(at,g=>now.Paint(g,scroll,hot,copied,inside),alpha);
     }
     protected override void WndProc(ref Message m){
         if(m.Msg==0x21){m.Result=3;return;} // MA_NOACTIVATE
@@ -341,7 +335,6 @@ internal sealed class AnswerCard:GlassLayer
         SetWindowPos(Handle,0,area.X,area.Y,0,0,1|4|0x10);
         var around=Shade.Around(area,scale);
         SetWindowPos(shade.Handle,0,around.X,around.Y,0,0,1|4|0x10);
-        frost.Follow(shade.Handle,area,card.Radius);
     }
     // Dragged to a monitor with another scale: lay the same words out again.
     protected override void OnDpiChanged(DpiChangedEventArgs e){
@@ -357,7 +350,7 @@ internal sealed class AnswerCard:GlassLayer
         var work=Screen.FromRectangle(area).WorkingArea;
         grip=new((int)(grip.X*next/scale),(int)(grip.Y*next/scale));
         scale=next;
-        var old=card;card=new Card(words,scale,work.Size,brief);old.Dispose();
+        card?.Dispose();card=new Card(words,scale,work.Size,brief);
         scroll=0;area=new(Within(work,area.Location,card.Size),card.Size);
         Draw();
     }
@@ -382,7 +375,7 @@ internal sealed class AnswerCard:GlassLayer
         }
     }
     protected override void Dispose(bool disposing){
-        if(disposing){motion.Dispose();life.Dispose();hints.Dispose();shade.Dispose();frost.Dispose();card?.Dispose();card=null;}
+        if(disposing){motion.Dispose();life.Dispose();hints.Dispose();shade.Dispose();card?.Dispose();card=null;}
         base.Dispose(disposing);
     }
 }

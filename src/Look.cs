@@ -22,10 +22,6 @@ internal static class Look
     };
     internal static Theme Choice{get;private set;}
     internal static bool Light{get;private set;}
-    // Follows the Windows setting "Transparency effects".
-    internal static bool Glass{get;private set;}=WantsGlass();
-    // How much of its own colour a surface keeps over the blurred screen.
-    internal static double Body=>Glass?Light?.78:.76:1;
     internal static event Action? Changed;
     internal static Color Role(int i)=>Flight.Hex(roles[i,Light?1:0]);
     internal static Color Pick(int dark,int light)=>Flight.Hex(Light?light:dark);
@@ -37,20 +33,12 @@ internal static class Look
     }
     internal static void Refresh(){
         bool light=Choice==Theme.Light||Choice==Theme.System&&WindowsIsLight();
-        bool glass=WantsGlass();
-        if(light==Light&&glass==Glass)return;
-        Repainted=light!=Light;
-        Light=light;Glass=glass;Changed?.Invoke();
+        if(light==Light)return;
+        Light=light;Changed?.Invoke();
     }
-    // Colours only swap when the theme itself changed.
-    internal static bool Repainted{get;private set;}
-    internal static bool GlassFailed{get;private set;}
-    internal static void LoseGlass(){GlassFailed=true;Refresh();}
-    static bool WantsGlass()=>!GlassFailed&&!SystemInformation.HighContrast&&Setting("EnableTransparency",1)!=0;
-    static bool WindowsIsLight()=>Setting("AppsUseLightTheme",1)!=0;
-    static int Setting(string name,int normal){
-        try{return Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",name,normal) is int value?value:normal;}
-        catch(Exception e)when(e is System.Security.SecurityException or IOException){return normal;}
+    static bool WindowsIsLight(){
+        try{return Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","AppsUseLightTheme",1) is not 0;}
+        catch(Exception e)when(e is System.Security.SecurityException or IOException){return true;}
     }
     // The same role in the look that is now in use. Other colours stay as they are.
     internal static Color Swap(Color old){

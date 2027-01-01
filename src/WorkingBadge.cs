@@ -12,7 +12,6 @@ internal sealed class WorkingBadge:GlassLayer
     internal WorkingBadge(){TopMost=false;} // SetWindowPos below uses SWP_NOACTIVATE.
     string? last;
     Rectangle bounds;
-    readonly Frost frost=new();
     internal bool Showing=>last!=null;
     internal static int Dots(long ms)=>1+(int)(ms/400%3);
     internal static string Caption(long ms)=>"Working"+new string('.',Dots(ms));
@@ -21,27 +20,26 @@ internal sealed class WorkingBadge:GlassLayer
     internal void UpdateView(Rectangle face,int dpi,long ms,string? waiting=null,string activity="Working",string? estimate=null){
         float scale=dpi/96f;
         var next=Backplate.Around(face,scale);
-        string label=(waiting??activity+Dots(ms)+estimate)+(Look.Light?"/":"")+(Look.Glass?"~":"");
+        string label=(waiting??activity+Dots(ms)+estimate)+(Look.Light?"/":"");
         if(label==last&&next==bounds)return;
         bool show=!Showing||bounds!=next;
         Present(next,g=>{
             var bar=new Rectangle(face.X-next.X,face.Y-next.Y,face.Width,face.Height);
-            Draw(g,bar,scale,waiting,Dots(ms),activity,estimate,Look.Body);
+            Draw(g,bar,scale,waiting,Dots(ms),activity,estimate);
         });
         // Explicit SWP_NOACTIVATE even on the first display of a new handle.
         if(show&&!SetWindowPos(Handle,-1,0,0,0,0,KeepBounds|NoActivate|ShowLayer))
             throw new InvalidOperationException("Cannot display the working indicator.");
-        if(show)frost.Follow(Handle,face,face.Height/2f);
         last=label;bounds=next;
         SharedMouse.Live?.Button(face);
     }
     public void Dismiss(){
         if(Showing&&IsHandleCreated)SetWindowPos(Handle,0,0,0,0,0,KeepBounds|NoActivate|HideLayer|4);
-        last=null;frost.Conceal();
+        last=null;
         SharedMouse.Live?.Button(Rectangle.Empty);
     }
-    internal static void Draw(Graphics g,Rectangle bar,float scale,string? waiting,int dots,string activity="Working",string? estimate=null,double body=1){
-        Backplate.Draw(g,bar,bar.Height/2f,scale,true,body);
+    internal static void Draw(Graphics g,Rectangle bar,float scale,string? waiting,int dots,string activity="Working",string? estimate=null){
+        Backplate.Draw(g,bar,bar.Height/2f,scale,true);
         var state=g.Save();
         g.TranslateTransform(bar.X,bar.Y);g.ScaleTransform(scale,scale);
         g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAlias;
@@ -77,9 +75,5 @@ internal sealed class WorkingBadge:GlassLayer
             g.FillEllipse(dot,44+wide+6+i*6.5f,mid+2.2f,3.4f,3.4f);
         }
         g.Restore(state);
-    }
-    protected override void Dispose(bool disposing){
-        if(disposing)frost.Dispose();
-        base.Dispose(disposing);
     }
 }

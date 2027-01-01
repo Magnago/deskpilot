@@ -101,7 +101,7 @@ internal sealed partial class Workspace:Form
         provider.Enabled=true;inference.Enabled=provider.SelectedIndex==0;close.Enabled=false;status.Text="Ready";input.Clear();ClearTranscript();
         meter.Text=previous==null?"Routine navigation is automatic   ·   Esc stops the session":"Previous session   ·   "+previous;
         feed.Append("HAIKU","What would you like me to do?\n\nDescribe a task above. Click the bar from any app to ask about its window. Auto context can share that window with the selected model when needed. Change this in Settings.");
-        TopMost=pin.Checked;
+        Raise(pin.Checked);
         input.Hint=Hint;
         modePicker.Enabled=true;
         draftCorrections.Enabled=AutoEstimate;

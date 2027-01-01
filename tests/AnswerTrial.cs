@@ -138,14 +138,6 @@ internal static class AnswerTrial
         Check(card.Showing&&card.Area.Width>span.Width&&screen.WorkingArea.Contains(card.Area),"another screen scale lays the answer out again");
         card.Dismiss();Pump(300);
         Check(!card.Showing&&!card.Visible,"a closed card is gone");
-        if(Look.Glass){
-            // Clicks on the blur itself belong to the page.
-            using var sheet=new Frost();var spot=new Rectangle(screen.WorkingArea.X+300,screen.WorkingArea.Y+300,200,80);
-            var under=WindowFromPoint(new(spot.X+100,spot.Y+40));
-            sheet.Follow(-1,spot,40);Pump(150);
-            Check(Look.Glass&&sheet.Showing&&WindowFromPoint(new(spot.X+100,spot.Y+40))==under,"the blur lets clicks through");
-            sheet.Conceal();Check(!sheet.Showing,"the blur can be taken away");
-        }
         // The real mouse, only ever on the card itself.
         var home=Cursor.Position;
         T Read<T>(string n)=>(T)typeof(AnswerCard).GetField(n,BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(card)!;
@@ -197,7 +189,7 @@ internal static class AnswerTrial
         }
         page.Show();view.Show();Pump(500);
         var rest=view.Bounds;
-        Check(rest.Height<view.DeviceDpi*50/96&&view.Opacity>.5,"the bar starts closed");
+        Check(rest.Height<view.DeviceDpi*50/96&&view.Opacity==1,"the bar starts closed");
         Shot("1-idle");
         bool replaced=false;
         void Work(string answer,string who){
@@ -209,10 +201,12 @@ internal static class AnswerTrial
             var spot=(Rectangle)typeof(WorkingBadge).GetField("bounds",any)!.GetValue(badge)!;
             if(Desktop.InFront(page.Handle)){
                 Check(badge.Showing&&view.Tucked&&spot==Backplate.Around(rest,view.DeviceDpi/96f),"the working bar takes the exact place of the bar");
+                Check(view.TopMost&&WindowFromPoint(new(rest.X+rest.Width/2,rest.Y+rest.Height/2))==page.Handle,"clicks on the working bar's place reach the page");
                 replaced=true;Shot("2-working");
             }
             Call("Entry",who,answer);Set("running",null);Call("EndRun");Pump(450);
-            Check(view.Bounds==rest&&view.Opacity>.5&&!badge.Showing,"the bar is back unchanged after "+who);
+            Check(view.TopMost&&Control.FromChildHandle(WindowFromPoint(new(rest.X+rest.Width/2,rest.Y+rest.Height/2)))?.FindForm()==view,"the bar is above the page after "+who);
+            Check(view.Bounds==rest&&view.Opacity==1&&!badge.Showing,"the bar is back unchanged after "+who);
         }
         Work(Long,"TERRA");
         var card=Field<AnswerCard>("answer");
@@ -246,10 +240,6 @@ internal static class AnswerTrial
             theme.SelectedIndex=0;Pump(200);
             Check(!Look.Light&&view.BackColor==Flight.Hex(0x1c1c28)&&bodies.All(b=>b.ForeColor==Flight.Ink),"Dark brings the first colours back");
             Click("Conversation");Click("Settings");Shot("12-settings");Click("Settings");
-            // Without glass everything is solid again. Last, because it stays off in this process.
-            Work(Medium,"TERRA");Look.LoseGlass();Pump(200);
-            Check(!Look.Glass&&view.Opacity==1&&card.Showing,"without glass the bar and the card are solid");
-            Shot("13-solid");
         }finally{Look.Choose(Theme.Dark);}
         return 0;
     }

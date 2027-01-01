@@ -131,6 +131,8 @@ static class Sites {
         Is(pause.Enabled&&pause.Text=="Resume"&&view.Opacity>.5,"Resume is offered and the bar is back");
         Press(pause);
         Is(await Until(()=>status.Text=="Ready for a follow-up"||status.Text=="Session ended",90),"the resumed task finishes");
+        await Task.Delay(400);
+        Is((GetWindowLongPtr(view.Handle,-20)&8)!=0&&Control.FromChildHandle(WindowFromPoint(new(view.Left+view.Width/2,view.Top+view.Height/2)))?.FindForm()==view,"the bar stays above other programs after a task");
         await Task.Delay(300);
         Is(await Posts()==1,"the form was sent exactly once ("+await Posts()+")");
         Console.WriteLine("APP LOG "+record.Text.Replace("\n"," | ")[^Math.Min(1500,record.Text.Length)..]);
@@ -153,6 +155,7 @@ static class Sites {
     }
     [DllImport("user32.dll")] static extern void mouse_event(uint flags,int x,int y,uint data,nuint extra);
     [DllImport("user32.dll")] static extern nint WindowFromPoint(Point p);
+    [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] static extern long GetWindowLongPtr(nint h,int index);
     // Another program that somebody keeps using during the task. It counts the clicks it receives.
     static int Decoy(string[] at){
         int clicks=0;

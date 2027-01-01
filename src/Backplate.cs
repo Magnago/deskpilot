@@ -10,8 +10,7 @@ internal sealed class Backplate:GlassLayer
     [DllImport("user32.dll")] static extern bool IsWindowVisible(nint window);
     [DllImport("user32.dll")] static extern bool IsIconic(nint window);
     const uint Quiet=0x10|0x400,KeepBounds=3;
-    (Size Size,float Radius,bool Lit,bool Light,bool Glass) drawn;
-    readonly Frost frost=new();
+    (Size Size,float Radius,bool Lit,bool Light) drawn;
     bool shown;
     internal const int Side=22,Above=14,Below=30;
     internal static Rectangle Around(Rectangle bar,float scale)=>Rectangle.FromLTRB(
@@ -19,7 +18,7 @@ internal sealed class Backplate:GlassLayer
     internal void Follow(nint bar,Rectangle bounds,float radius,float scale,bool lit){
         if(!IsWindowVisible(bar)||IsIconic(bar)){Conceal();return;}
         var area=Around(bounds,scale);
-        var next=(bounds.Size,radius,lit,Look.Light,Look.Glass);
+        var next=(bounds.Size,radius,lit,Look.Light);
         if(next!=drawn||!shown){
             Present(area,g=>Stretch(g,area.Size,Tile(radius,scale,lit),Corners(radius,scale)));
             drawn=next;
@@ -27,19 +26,18 @@ internal sealed class Backplate:GlassLayer
         bool top=((long)WindowLong(bar,-20)&8)!=0;
         if(((long)WindowLong(Handle,-20)&8)!=0!=top)SetWindowPos(Handle,top?-1:-2,0,0,0,0,KeepBounds|Quiet);
         SetWindowPos(Handle,bar,area.X,area.Y,0,0,1|Quiet|0x40);
-        frost.Follow(Handle,bounds,radius);
         shown=true;
     }
     // Only the corners differ between sizes, so one small drawing serves every frame.
     Bitmap? tile;
-    (float,float,bool,bool,bool) tileKey;
+    (float,float,bool,bool) tileKey;
     Bitmap Tile(float radius,float scale,bool lit){
-        if(tile!=null&&tileKey==(radius,scale,lit,Look.Light,Look.Glass))return tile;
+        if(tile!=null&&tileKey==(radius,scale,lit,Look.Light))return tile;
         int core=2*(int)Math.Ceiling(radius)+2;
         var bar=new Rectangle((int)(Side*scale),(int)(Above*scale),core+2*(int)(Below*scale),core+2*(int)(Below*scale));
         var next=new Bitmap(Around(bar,scale).Width,Around(bar,scale).Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-        using(var g=Graphics.FromImage(next))Draw(g,bar,radius,scale,lit,Look.Glass?0:1);
-        tile?.Dispose();tile=next;tileKey=(radius,scale,lit,Look.Light,Look.Glass);
+        using(var g=Graphics.FromImage(next))Draw(g,bar,radius,scale,lit);
+        tile?.Dispose();tile=next;tileKey=(radius,scale,lit,Look.Light);
         return next;
     }
     // Shadow plus curve on each side. The shadow is deeper below than above.
@@ -66,34 +64,22 @@ internal sealed class Backplate:GlassLayer
         }
     }
     protected override void Dispose(bool disposing){
-        if(disposing){tile?.Dispose();frost.Dispose();}
+        if(disposing)tile?.Dispose();
         base.Dispose(disposing);
     }
     internal void Conceal(){
         if(shown&&IsHandleCreated)SetWindowPos(Handle,0,0,0,0,0,KeepBounds|Quiet|4|0x80);
-        shown=false;frost.Conceal();
+        shown=false;
     }
-    internal static void Draw(Graphics g,RectangleF bar,float radius,float scale,bool lit,double body=1){
+    internal static void Draw(Graphics g,RectangleF bar,float radius,float scale,bool lit){
         g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         for(int i=11;i>=0;i--){
             float grow=i*1.8f*scale;
             var soft=RectangleF.Inflate(bar,grow-3*scale,grow-3*scale);soft.Offset(0,7*scale);
             Flight.Fill(g,soft,radius+grow,Color.FromArgb(3+(11-i)/2,8,8,24));
         }
-        if(body<1)Hollow(g,bar,radius);
         var edge=lit?Look.Pick(0x7d74b8,0xa99cf0):Look.Pick(0x45455c,0xcfcbe2);
-        var inner=RectangleF.Inflate(bar,-scale,-scale);
-        // The outline is a ring, so nothing of it shows through the glass.
-        using(var ring=Flight.Round(bar,radius))using(var hole=Flight.Round(inner,radius-scale))using(var ink=new SolidBrush(edge)){
-            ring.AddPath(hole,false);g.FillPath(ink,ring);
-        }
-        if(body>0)Flight.Fill(g,inner,radius-scale,Color.FromArgb((int)Math.Round(255*body),Flight.Shell));
-    }
-    // Clears the shadow from under a see-through surface.
-    internal static void Hollow(Graphics g,RectangleF box,float radius){
-        var mode=g.CompositingMode;
-        g.CompositingMode=System.Drawing.Drawing2D.CompositingMode.SourceCopy;
-        Flight.Fill(g,box,radius,Color.Transparent);
-        g.CompositingMode=mode;
+        Flight.Fill(g,bar,radius,edge);
+        Flight.Fill(g,RectangleF.Inflate(bar,-scale,-scale),radius-scale,Flight.Shell);
     }
 }
