@@ -434,6 +434,10 @@ internal sealed class SessionBehavior
     int Familiarity=>Careful?0:Math.Clamp(Visits-1,0,4);
     internal double MotionScale=>Math.Clamp(1+.025*(strain+Effort)+(Careful?.075:0)-Familiarity*.018,.90,1.22);
     internal const double ComparisonFactor=1.22;
+    // Human mode at the speed of a student at ease with a computer: about 60
+    // words per minute and a few seconds to take in a new page. Every live pause
+    // for typing, pointing and looking goes through these. Robot has no session.
+    internal const double TypingPace=1.42,TravelPace=1,LookPace=1.8;
     internal int Attention(int baseline,double content){
         double factor=Intent switch{
             AttentionTask.Locate=>.68,AttentionTask.Study=>1.38,AttentionTask.Compare=>ComparisonFactor,
@@ -443,7 +447,7 @@ internal sealed class SessionBehavior
         if(!Careful&&Priority==WorkPriority.Prompt)factor*=.92;
         if(Priority==WorkPriority.Precise)factor*=1.08;
         factor*=.94+.12*Style.Patience;
-        double duration=baseline*factor*familiarity+content*(Load*75+(justSwitched?240:0)+(Careful?230:0));
-        return (int)Math.Clamp(duration,180,4100);
+        double duration=baseline*LookPace*factor*familiarity+content*(Load*75+(justSwitched?240:0)+(Careful?230:0));
+        return (int)Math.Clamp(duration,450,11000);
     }
 }

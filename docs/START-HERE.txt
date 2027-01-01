@@ -1,9 +1,11 @@
-DeskPilot 8.10.0 preview 121 | Academic robotics build for Windows x64
+DeskPilot 8.10.0 preview 125 | Academic robotics build for Windows x64
 
 Settings has two main choices, Mode and Model. Robot is the default and
 skips simulated delays. Human uses a natural pace and a time estimate.
 Both start with automatic actions and window selection. Esc stops a run.
 In Robot the mouse stays yours while it works. Typing pauses a run.
+In Human moving the mouse or typing pauses a run. Both modes check
+browser drag and drop, search fields, page links and shifting targets.
 Click the bar from your chosen app. Its images may be sent to the model.
 
 The Model dropdown offers Terra Medium, Haiku Medium and Haiku API. Terra Medium defaults to Fast, which may use more allowance.
@@ -14,11 +16,11 @@ automation and window controls, guides, pinning and the local calculator.
 For manual selection turn off Auto context, click Select window, focus
 the app and press Ctrl+Shift+F9.
 
-Human starts with Simulate typos enabled for verified Word and Notepad
-prose only. A temporary extra letter can be inserted even in exact-copy
-prose. The correction is checked. If interrupted, inspect the document.
-Normal browser typing still works without simulated errors. Passwords
-and sensitive fields remain excluded. Turn this off in Advanced.
+Human starts with Simulate typos enabled for ordinary web fields and
+verified Word and Notepad prose. A wrong letter can appear even in
+exact-copy text. It is erased and the field is checked. If interrupted,
+inspect the text. Codes, addresses, search lists, passwords and other
+sensitive fields are excluded. Turn this off in Advanced.
 
 For insertion, place the caret in a supported editable field and
 leave it focused. If the field changes, inspect the text before

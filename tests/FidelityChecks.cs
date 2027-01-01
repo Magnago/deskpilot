@@ -52,9 +52,9 @@ internal static class FidelityChecks
             var row=Schedule(seed,line,"Draft");
             return spaces.Select(i=>row[i]);
         }).ToArray();
-        Check(starts.Min()>=60&&starts.Max()<=820&&starts.Count(x=>x==60)<starts.Length/50,
+        Check(starts.Min()>=60&&starts.Max()<=3200&&starts.Count(x=>x==60)<starts.Length/50,
             "fast connectors stay bounded without accumulating at the minimum");
-        Check(samples.Count(row=>spaces.Any(i=>row[i]<110)&&spaces.Any(i=>row[i]>145))>180&&
+        Check(samples.Count(row=>spaces.Any(i=>row[i]<165)&&spaces.Any(i=>row[i]>218))>180&&
             draft.Average()>1.2*starts.Average(),"both connected and planned word starts, with longer drafting");
         foreach(var intent in new[]{"Edit","Calculate","Read","Compare"})
             Check(seeds.All(i=>Schedule(i,line,intent).SequenceEqual(Schedule(i,line,intent,false))),

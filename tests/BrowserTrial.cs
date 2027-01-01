@@ -15,7 +15,7 @@ using DeskPilot;
 // report what arrived. The page only listens. The browser uses a throwaway profile and
 // cannot resolve any address except this computer.
 // The stages share the one mouse and keyboard, so never run two at the same time.
-// Usage: --browser-check [keyboard] [keys] [pointer] [interrupt] [scroll] [session] [--edge] [--record file.json]
+// Usage: --browser-check [find] [keyboard] [keys] [pointer] [interrupt] [scroll] [session] [--edge] [--record file.json]
 internal sealed partial class BrowserTrial
 {
     const string Script="""
@@ -175,7 +175,7 @@ internal sealed partial class BrowserTrial
         readonly string? study;
         internal string Page=>study??throw new InvalidOperationException();
         readonly bool recoveries,series,boundaries,forms;
-        internal Site(bool feedback,bool lab,bool circuit,bool continuity,bool recovery=false,bool stress=false,bool boundary=false,bool typingAudit=false,bool returnOnly=false,bool formTrial=false){
+        internal Site(bool feedback,bool lab,bool circuit,bool continuity,bool recovery=false,bool stress=false,bool boundary=false,bool typingAudit=false,bool returnOnly=false,bool formTrial=false,bool parity=false){
             forms=formTrial;
             boundaries=boundary;
             series=stress;
@@ -190,6 +190,7 @@ internal sealed partial class BrowserTrial
                     study=study.Replace("let step=0,rows=[]","let step=6,rows=[]");
                 }
             }else if(lab)study=StudyPage();
+            else if(parity)study=ParityPage+"<script>"+Script+"</script>";
             swap=feedback;
             listener.Start();
             Address=$"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/";
@@ -283,6 +284,23 @@ internal sealed partial class BrowserTrial
     }
     async Task Key(Desktop desktop,string op,string value)=>await desktop.Keyboard(window=Desktop.Refresh(window),new(op,value),null);
     static bool Released()=>new[]{1,2,16,17,18,0xA0,0xA2,0xA5}.All(k=>GetAsyncKeyState(k)>=0);
+
+    // Force the Find counter to appear even when the live model uses another route.
+    async Task FindReview(){
+        var desktop=new Desktop(stop,Pace.Humanized,new SessionBehavior(7).Hands);
+        await Key(desktop,"key","ctrl+f");
+        await Task.Delay(500,stop);
+        var before=await desktop.FocusedEditorArea(window)??throw new Exception("Find did not open");
+        await Key(desktop,"type","Copper");
+        await Task.Delay(350,stop);
+        var edit=desktop.LastBrowserEdit??throw new Exception("Missing Find evidence");
+        Check(Desktop.BrowserEdit.Narrowed(before,edit.Area),"Chrome reserved space for the match count");
+        Check(edit.MatchesFocus()&&!(edit with{Area=before}).MatchesFocus(),
+            "only the exact post-entry bounds confirm the Find field");
+        await Key(desktop,"type","z");
+        Check(!edit.MatchesFocus(),"a changed query fails the original confirmation");
+        Check(Released(),"all keys released after Find");
+    }
 
     // KEYBOARD
     async Task Keyboard(){
@@ -1275,6 +1293,8 @@ internal sealed partial class BrowserTrial
     internal static int Main(string[] args){
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         string[] stages=[..args.Where(a=>Stages.Contains(a))];
+        if(args.Contains("find"))stages=["find"];
+        if(args.Contains("parity"))stages=["parity"];
         if(args.Contains("forms"))stages=["forms"];
         if(args.Contains("boundaries"))stages=["boundaries"];
         if(args.Contains("refocus"))stages=["refocus"];
@@ -1298,7 +1318,7 @@ internal sealed partial class BrowserTrial
         var app=AppSpec.ByName(browser);
         if(app is not {Exe:{} exe}||!File.Exists(exe)){Console.Error.WriteLine(browser+" is not installed.");return 2;}
         bool extendedStudy=stages.Any(LongStudy);
-        bool guarded=extendedStudy||stages.All(s=>s is "forms" or "rhythm" or "cadence" or "tempo" or "refocus" or "edges" or "boundaries" or "series" or "recovery" or "feedback" or "scroll" or "keyboard" or "keys" or "pointer" or "interrupt" or "session" or "exam");
+        bool guarded=extendedStudy||stages.All(s=>s is "find" or "parity" or "forms" or "rhythm" or "cadence" or "tempo" or "refocus" or "edges" or "boundaries" or "series" or "recovery" or "feedback" or "scroll" or "keyboard" or "keys" or "pointer" or "interrupt" or "session" or "exam");
         using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(extendedStudy?stages.Any(s=>s.EndsWith("continuity-smoke"))?360:2200:stages.Contains("endurance")||stages.Any(CircuitStage)?1150:420));
         using var takeover=guarded?new TakeoverGuard(limit):null;
         if(guarded){
@@ -1306,10 +1326,11 @@ internal sealed partial class BrowserTrial
             idle.CancelAfter(5000);
             await new Desktop(idle.Token,Pace.Humanized).Idle(2000);
         }
-        using var site=new Site(stages.Contains("feedback"),stages.Any(s=>s.EndsWith("study")),stages.Any(CircuitStage),extendedStudy,stages.Contains("recovery"),stages.Contains("series")||stages.Contains("refocus"),stages.Contains("boundaries"),stages.Any(TypingAudit),stages.Any(ReturnOnly),stages.Contains("forms"));
+        using var site=new Site(stages.Contains("feedback"),stages.Any(s=>s.EndsWith("study")),stages.Any(CircuitStage),extendedStudy,stages.Contains("recovery"),stages.Contains("series")||stages.Contains("refocus"),stages.Contains("boundaries"),stages.Any(TypingAudit),stages.Any(ReturnOnly),stages.Contains("forms"),stages.Contains("parity"));
         string profile=Path.Combine(Path.GetTempPath(),"DeskPilot-input-"+Guid.NewGuid().ToString("N"));
         var pointer=Cursor.Position;
         var start=new ProcessStartInfo(exe){UseShellExecute=false};
+        if(stages.Contains("parity"))start.ArgumentList.Add("--disable-gpu");
         foreach(var option in new[]{"--user-data-dir="+profile,"--no-first-run","--no-default-browser-check","--disable-search-engine-choice-screen",
             "--disable-background-networking","--disable-component-update","--disable-sync","--disable-extensions","--disable-default-apps",
             "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1","--window-position=60,20","--window-size=1240,820","--new-window",site.Address})
@@ -1345,7 +1366,7 @@ internal sealed partial class BrowserTrial
             foreach(var stage in stages){
                 Console.WriteLine("INPUT STAGE  "+stage);
                 var clock=Stopwatch.StartNew();
-                try{await(stage switch{"forms"=>trial.FormTrials(),"rhythm"=>trial.Cadence(true),"cadence"=>trial.Cadence(),"tempo"=>trial.Tempo(),"refocus"=>trial.Refocus(), "boundaries"=>trial.BoundaryTrials(),"series"=>trial.Series(),"recovery"=>trial.RecoveryTrials(),"edges"=>trial.WordEdges(),_ when CircuitStage(stage)=>trial.Circuit(stage,output),"study"=>trial.Study(Pace.Humanized),"balanced-study"=>trial.Study(Pace.Balanced),"endurance"=>trial.Session(true),"exam"=>trial.Exam(),"feedback"=>trial.Feedback(),"keyboard"=>trial.Keyboard(),"keys"=>trial.Keys(),"pointer"=>trial.Pointer(),"interrupt"=>trial.Interrupt(),"session"=>trial.Session(),_=>trial.Scroll()});}
+                try{await(stage switch{"find"=>trial.FindReview(),"parity"=>trial.Parity(),"forms"=>trial.FormTrials(),"rhythm"=>trial.Cadence(true),"cadence"=>trial.Cadence(),"tempo"=>trial.Tempo(),"refocus"=>trial.Refocus(), "boundaries"=>trial.BoundaryTrials(),"series"=>trial.Series(),"recovery"=>trial.RecoveryTrials(),"edges"=>trial.WordEdges(),_ when CircuitStage(stage)=>trial.Circuit(stage,output),"study"=>trial.Study(Pace.Humanized),"balanced-study"=>trial.Study(Pace.Balanced),"endurance"=>trial.Session(true),"exam"=>trial.Exam(),"feedback"=>trial.Feedback(),"keyboard"=>trial.Keyboard(),"keys"=>trial.Keys(),"pointer"=>trial.Pointer(),"interrupt"=>trial.Interrupt(),"session"=>trial.Session(),_=>trial.Scroll()});}
                 finally{
                     if(output!=null&&(stage.EndsWith("study")||CircuitStage(stage)))
                         File.WriteAllText(output,JsonSerializer.Serialize(trial.record,new JsonSerializerOptions{WriteIndented=true}));

@@ -179,6 +179,17 @@ static class Checks
     [STAThread]
     static int Main(string[] args){
         if(args is ["--window-pick-check"])return WindowPickChecks.LocalWindows();
+        if(args is ["--motion-sample"]){
+            // Planned strokes and key gaps for a picture. No input is sent.
+            var strokes=Enumerable.Range(0,24).Select(i=>{
+                var s=new SessionBehavior(900+i*7919);s.Begin("Fill the form",false);
+                var p=s.Hands.Pointer(new(0,0),new(620,i%2==0?260:-180));
+                return new{kind=p.Kind.ToString(),ms=p.Milliseconds,points=Enumerable.Range(0,(int)(p.Milliseconds/8)+1)
+                    .Select(k=>p.At(k*8/p.Milliseconds)).Select(q=>new[]{q.X,q.Y})};
+            });
+            Console.WriteLine(JsonSerializer.Serialize(strokes));
+            return 0;
+        }
         if(args is ["--pace-check"]){Task.Run(NaturalPaceChecks.Run).GetAwaiter().GetResult();return 0;}
         if(args is ["--forecast-check"])return TaskForecastChecks.Session().GetAwaiter().GetResult();
         if(args is ["--badge-preview",var output]){
@@ -395,6 +406,7 @@ static class Checks
         StreamChecks(image);
         LandingChecks.Run();
         DraftCorrectionChecks.Run().GetAwaiter().GetResult();
+        HumanHabitChecks.Run().GetAwaiter().GetResult();
         Check(Valid("""[{"op":"click","x":120,"y":79,"readAhead":true}]"""),"paired browser click");
         Check(Valid("""[{"op":"key","value":"enter","readAhead":true}]"""),"paired browser address");
         foreach(var (sent,more) in new[]{("""[{"op":"scroll","x":5,"y":6,"amount":-6,"readAhead":true}]""",true),
@@ -406,6 +418,32 @@ static class Checks
         foreach(string kept in new[]{"""[{"op":"click","x":5,"y":6,"readAhead":true}]""","""[{"op":"key","value":"enter","readAhead":true}]""","""[{"op":"scroll","x":5,"y":6,"amount":-60,"readAhead":true}]""","""[{"op":"shell","value":"a","readAhead":true}]""","nonsense \"readAhead\""})
             Check(Valid(VisualAction.Tidy(kept,false,out _))==Valid(kept.Contains("-60")?"[]":kept),"other rules stay as strict");
         const string step="""[{"op":"click","x":5,"y":6},{"op":"see"}]""";
+        foreach(var taskSpeed in new[]{Pace.Robot,Pace.Humanized}){
+            var policy=new TaskPolicy(taskSpeed);
+            var page=new WindowContext(1,1,1,1,new AppSpec("test",IsBrowser:true));
+            Check(policy.Browser(page)&&!policy.Browser(page with{App=null}),taskSpeed+" browser checks require a browser");
+            foreach(var provider in new[]{Provider.Subscription,Provider.Api}){
+                var reply=policy.NormalizeReply("Here goes. "+step,provider,false,out var more);
+                Check(reply==step&&Valid(reply)&&!more,taskSpeed+" shares checked command parsing with "+provider);
+                var scroll=policy.NormalizeReply("""{"op":"scroll","x":5,"y":6,"amount":-4,"readAhead":true}""",provider,false,out more);
+                Check(more&&Valid(scroll)&&!scroll.Contains("readAhead"),taskSpeed+" keeps a wrapped scroll without invalid hints");
+                Check(!Valid(policy.NormalizeReply("First "+step+" then "+step,provider,false,out _))&&
+                    !Valid(policy.NormalizeReply("""I will. [{"op":"shell","value":"x"}]""",provider,false,out _)),
+                    taskSpeed+" rejects ambiguous replies and unknown commands");
+            }
+            Check(!Valid(policy.NormalizeReply("Here goes. "+step,Provider.Terra,false,out _)),taskSpeed+" keeps strict Terra replies");
+            Check(policy.ExtraViews(0,true,true,true)==0&&policy.ExtraViews(1,true,false,false)==1,
+                taskSpeed+" only reads ahead following a scroll");
+        }
+        var paced=new TaskPolicy(Pace.Humanized);
+        Check(paced.ExtraViews(2,true,true,true)==1&&paced.ExtraViews(2,false,true,false)==0,
+            "Human pairs one reading view and leaves exact wheel counts alone");
+        var instant=new TaskPolicy(Pace.Robot);
+        Check(instant.ExtraViews(1,true,false,true)==3&&instant.ExtraViews(2,true,false,false)==3&&
+            instant.ExtraViews(1,false,false,false)==0&&instant.ExtraViews(2,false,false,false)==2&&
+            instant.ExtraViews(1,false,true,false)==2,"Robot keeps existing short, extended and inferred read lengths");
+        Check(!new TaskPolicy(Pace.Balanced).Enabled&&new TaskPolicy(Pace.Quick).NormalizeReply(
+            "Next "+step,Provider.Api,false,out _)=="Next "+step,"lab speeds keep their original scope");
         string ticks=new((char)96,3);
         foreach(string wrapped in new[]{"I will open the list.\n\n"+step,"Next step:\n"+ticks+"json\n"+step+"\n"+ticks})
             Check(VisualAction.Unwrap(wrapped)==step&&Valid(step),"a sentence before the commands does not cost a decision");

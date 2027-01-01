@@ -408,10 +408,21 @@ internal sealed class VideoFeed:IAsyncDisposable
         log($"Vision   ·   {packet.Kind}   ·   {packet.Count} views   ·   {packet.Images.Length} images   ·   {packet.SpanMs} ms   ·   {packet.Held} held");
         return packet;
     }
+    // Windows sometimes never returns from a capture call once the captured window
+    // has closed. With a limit, leave that background thread behind and go on.
+    internal TimeSpan? CloseLimit{get;init;}
+    internal static async Task<bool> Finished(Task worker,TimeSpan? limit){
+        try{
+            if(limit is {} most)await worker.WaitAsync(most);else await worker;
+        }catch(OperationCanceledException){}
+        catch(TimeoutException)when(!worker.IsCompleted){return false;}
+        return true;
+    }
     public async ValueTask DisposeAsync(){
         Pause();life.Cancel();
-        if(worker!=null)try{await worker;}catch(OperationCanceledException){}
-        life.Dispose();
+        // An abandoned worker still holds the token, so its source stays alive.
+        if(worker==null||await Finished(worker,CloseLimit))life.Dispose();
+        else log("Vision   ·   capture of a closed window did not end, continuing without it");
         double fps=duration>0?captured*1000d/duration:0;
         log($"Vision   ·   {mode}   ·   {captured} WGC frames   ·   {duration} ms active   ·   {fps:F1} fps overall   ·   {changed} changes   ·   {requests} packets   ·   {images} images   ·   {adjustments} fallbacks"+
             (failure==null?"":"   ·   Capture unavailable "+failure));

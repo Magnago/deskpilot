@@ -35,7 +35,7 @@ internal sealed partial class Workspace
     static Label Description(string name)=>new(){AccessibleName=name,BackColor=Flight.Base,ForeColor=Flight.Soft,
         TextAlign=ContentAlignment.MiddleLeft,Font=Flight.Face(9),AutoEllipsis=true,UseMnemonic=false};
     void DescribeSettings(){
-        modeHint.Text=AutoEstimate?(DraftCorrections?"Natural pace   ·   Live estimates   ·   Typos in local drafts":"Natural pace   ·   Live estimates"):"Fastest pace with no simulated delays.";
+        modeHint.Text=AutoEstimate?(DraftCorrections?"Natural pace   ·   Live estimates   ·   Typos":"Natural pace   ·   Live estimates"):"Fastest pace with no simulated delays.";
         modelHint.Text=chat!=null?"End the session to change models.":Mode switch{
             Provider.TerraFast=>"Codex   ·   Fast inference uses more of your allowance.",
             Provider.Terra=>"Codex   ·   Standard inference",
@@ -123,7 +123,7 @@ internal sealed partial class Workspace
         hints.SetToolTip(inference,"Terra Medium only. Fast may use more of your Codex allowance. End session to change.");
         hints.SetToolTip(provider,"Terra Medium uses ChatGPT via Codex. Haiku Medium uses Claude Code. Haiku API uses ANTHROPIC_API_KEY. End session to change.");
         hints.SetToolTip(modePicker,"Human paces the robot's actions. Robot skips simulated delays and lets you keep using the mouse. In Human, any mouse or keyboard use pauses the task.");
-        hints.SetToolTip(draftCorrections,"Occasional typing slips in verified Notepad and Word drafts. Exact text is checked after correction. An interruption can leave a partial edit.");
+        hints.SetToolTip(draftCorrections,"Occasional typing slips in ordinary web fields and in verified Notepad and Word drafts. Exact text is checked after correction. An interruption can leave a partial edit.");
         hints.SetToolTip(estimate,"Plan a manual review locally using text or word counts. No model or desktop actions.");
         estimate.Click+=(_,_)=>{
             if(Busy)return;

@@ -125,12 +125,12 @@ internal static class TypingProfile
         }
         Checks.Check(unchanged,"no prepared contact on lookup intent alone, nonletters, modifiers, edits or recovery");
         Checks.Check(safeLookup,"lookups preserve order, release and exclusions for unverified or complex text");
-        Checks.Check(queryRates.Average() is >85 and <130&&queryChanges.Order().ElementAt(queryChanges.Count/2) is >=28 and <=60,
+        Checks.Check(queryRates.Average() is >55 and <85&&queryChanges.Order().ElementAt(queryChanges.Count/2) is >=42 and <=90,
             "short prepared queries keep varied interior intervals without a stalled average");
         Checks.Check(limited,"mapped letter contacts preserve release margin and maximum hold");
         Checks.Check(intact,"no missing or reordered letters, repeated key overlap or third simultaneous contact");
-        Checks.Check(overlap>.25*dwell.Count&&overlap<.65*dwell.Count,"prepared sequences include both separate and overlapping contacts");
-        Checks.Check(deltas.Order().ElementAt(deltas.Count/2) is >=28 and <=60&&
+        Checks.Check(overlap>.10*dwell.Count&&overlap<.45*dwell.Count,"prepared sequences include both separate and overlapping contacts");
+        Checks.Check(deltas.Order().ElementAt(deltas.Count/2) is >=42 and <=90&&
             deltas.Count(d=>d<2)<.07*deltas.Count,"variation survives inside ordinary words");
     }
 

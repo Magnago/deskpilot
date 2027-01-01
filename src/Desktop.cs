@@ -11,6 +11,7 @@ internal sealed class OperatorIntervention(string message):InteractionChangedExc
 
 internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInput? hands=null,IInteractionDevice? device=null)
 {
+    readonly TaskPolicy policy=new(pace);
     readonly DeviceLink? link=device==null?null:pace is Pace.Humanized or Pace.Robot?new(device,stop):
         throw new ArgumentException("The lab device requires Human or Robot mode.");
     readonly NativeDelivery native=new(stop,batch=>SendInput((uint)batch.Length,batch,Marshal.SizeOf<Input>()));
@@ -138,6 +139,7 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
         if(!OnDisplay(screens,target))throw new Reobserve("Target is off screen.");
         Metrics.Motion(origin!=target);
         HumanInput.Path? curved=null;
+        if(human!=null)human.Area=screens.Where(b=>b.Contains(target)).Select(b=>(Rectangle?)b).FirstOrDefault();
         if(human!=null)curved=human.Pointer(origin,target,dragging,room);
         int duration=curved!=null?(int)curved.Milliseconds:Travel(pace,origin,target)*(dragging?2:1);
         if(wheel&&pace!=Pace.Detailed&&human==null)duration=Math.Min(duration,pace==Pace.Quick?65:95);
@@ -208,23 +210,17 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
     // Every pause before a press is followed by the full set of target checks.
     async Task Press(WindowContext ctx,Point p,uint down,uint up,bool twice=false,bool second=false,Func<Task>? confirm=null,long? arrived=null)
     {
-        if(human==null){
-            if(pace==Pace.Robot){
-                if(confirm!=null)await confirm();
-                Check(ctx,p);
-            }
-            await DeliverPress(ClickEvidence,down,up,Send,null,twice,stop);
-            return;
-        }
-        if(!second){
+        if(human!=null&&!second){
             var pause=InputPacing.ClickPause(human,arrived,Environment.TickCount64);
             Metrics.Milliseconds("click-overlap",pause.Overlap);
             Metrics.Milliseconds("click-wait",pause.Wait);
             await Task.Delay(pause.Wait,stop);
         }
-        stop.ThrowIfCancellationRequested();
-        if(confirm!=null)await confirm();
-        Check(ctx,p);
+        if(human!=null)stop.ThrowIfCancellationRequested();
+        if(policy.Enabled){
+            if(confirm!=null)await confirm();
+            Check(ctx,p);
+        }
         await DeliverPress(ClickEvidence,down,up,Send,human,twice,stop);
     }
     // Both delivery backends acknowledge an entire batch or throw. Release

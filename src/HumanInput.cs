@@ -19,19 +19,24 @@ internal sealed class HumanInput
         const int Count=257;
         readonly double[] x=new double[Count],y=new double[Count],length=new double[Count];
         readonly double skew;
+        readonly Unsteady hand;
         internal Point Start{get;}
         internal Point End{get;}
         internal double Milliseconds{get;}
         internal double Rest{get;}
-        internal Segment(Point start,Point end,PointF first,PointF second,double milliseconds,double skew,double rest=0,double minimumMsPerPixel=.65)
+        internal Segment(Point start,Point end,PointF first,PointF second,double milliseconds,double skew,double rest=0,double minimumMsPerPixel=.65,Unsteady hand=default)
         {
-            Start=start;End=end;this.skew=skew;Rest=rest;
+            Start=start;End=end;this.skew=skew;Rest=rest;this.hand=hand;
+            double far=Math.Max(1,double.Hypot((double)end.X-start.X,(double)end.Y-start.Y));
+            double nx=-(end.Y-(double)start.Y)/far,ny=(end.X-(double)start.X)/far;
             for(int i=0;i<Count;i++){
                 double t=i/(Count-1d),u=1-t;
                 double Curve(double a,double b,double c,double d)=>
                     u*u*u*a+3*u*u*t*b+3*u*t*t*c+t*t*t*d;
                 x[i]=Curve(start.X,first.X,second.X,end.X);
                 y[i]=Curve(start.Y,first.Y,second.Y,end.Y);
+                double side=hand.Side(t),along=hand.Along(t);
+                x[i]+=nx*side+ny*along;y[i]+=ny*side-nx*along;
                 if(i>0)length[i]=length[i-1]+Math.Sqrt(Math.Pow(x[i]-x[i-1],2)+Math.Pow(y[i]-y[i-1],2));
             }
             // Very long strokes get enough time to stay easy to follow.
@@ -43,7 +48,7 @@ internal sealed class HumanInput
         {
             if(t<=0)return Start;
             if(t>=1)return End;
-            t=Math.Pow(t,skew);
+            t=hand.Hurry(Math.Pow(t,skew));
             double travelled=t*t*t*(10+t*(-15+6*t))*length[^1];
             int i=Array.BinarySearch(length,travelled);
             if(i<0)i=~i;
@@ -52,6 +57,19 @@ internal sealed class HumanInput
             double span=length[i]-length[i-1],part=span>0?(travelled-length[i-1])/span:1;
             return new((int)Math.Round(x[i-1]+(x[i]-x[i-1])*part),(int)Math.Round(y[i-1]+(y[i]-y[i-1])*part));
         }
+    }
+    // What keeps a hand from drawing a perfect curve: a slow wander off the line,
+    // a slight tremor and an uneven push. All of it fades out at both ends, so the
+    // stroke still starts and stops exactly where it was planned.
+    internal readonly record struct Unsteady(double Wander,double Waves,double Phase,double Tremor,double Shakes,double Push,double Pulses)
+    {
+        static double Fade(double t)=>Math.Sin(Math.PI*Math.Clamp(t,0,1));
+        internal double Side(double t)=>Wander==0&&Tremor==0?0:Fade(t)*(
+            Wander*(.7*Math.Sin(2*Math.PI*Waves*t+Phase)+.3*Math.Sin(2*Math.PI*Waves*2.3*t+2.1*Phase))+
+            Tremor*Math.Sin(2*Math.PI*Shakes*t+1.7*Phase));
+        internal double Along(double t)=>Tremor==0?0:Fade(t)*Tremor*.6*Math.Sin(2*Math.PI*Shakes*1.27*t+.6*Phase);
+        // Never runs backwards: the slope of the added wave stays below one.
+        internal double Hurry(double t)=>Push==0?t:Math.Clamp(t+Push/(2*Math.PI*Pulses)*Fade(t)*Math.Sin(2*Math.PI*Pulses*t+Phase),0,1);
     }
     internal sealed class Path
     {
@@ -119,10 +137,16 @@ internal sealed class HumanInput
         }
     }
     readonly Random random;
+    // Typing mood has its own sequence, so it never disturbs the other samples.
+    readonly Random mood;
+    readonly double arc;
     readonly Func<long> now;
     internal HumanInput(int? seed=null,Func<long>? clock=null)
     {
-        random=seed is {} value?new Random(value):new Random(RandomNumberGenerator.GetInt32(int.MinValue,int.MaxValue));
+        int chosen=seed??RandomNumberGenerator.GetInt32(int.MinValue,int.MaxValue);
+        random=new Random(chosen);
+        mood=new Random(chosen^0x2f6b19d3);
+        arc=mood.Next(2)==0?-1:1;
         now=clock??(()=>Environment.TickCount64);
         tempo=Normal(0,.1);
         preferredTempo=Math.Clamp(tempo,-.10,.10);
@@ -148,7 +172,7 @@ internal sealed class HumanInput
         if(Behavior==null)return time;
         // For drags the room is centered on the exact requested point.
         // Keep the original grip, braking curve and time for feedback.
-        if(Routine&&!dragging)time-=Travel(distance)*.33;
+        if(Routine&&!dragging)time*=SessionBehavior.TravelPace;
         else if(dragging&&distance>80&&room is {} interior&&Behavior.AllowApproach&&
                 Behavior.Priority!=WorkPriority.Precise){
             double span=Math.Min(interior.Width,interior.Height);
@@ -198,6 +222,7 @@ internal sealed class HumanInput
         // Overshoot stays on the same control. With no proven control there is none.
         var past=Offset(end,Math.Clamp(distance*(.012+Unit()*.018),4,16),Normal(0,1.5));
         bool canPass=!dragging&&Behavior?.Careful!=true&&distance>180&&room?.Contains(past)==true;
+        if(Behavior!=null&&!dragging&&Force==null)return Reach(start,end,distance,room,Offset);
         bool canCorrect=!dragging&&distance>260;
         double roll=Unit();
         var kind=dragging?distance<160?StrokeKind.Direct:StrokeKind.Sweep:
@@ -217,6 +242,70 @@ internal sealed class HumanInput
             default:
                 return new(kind,Curve(start,end,dragging,0,room));
         }
+    }
+    // Where the pointer may wander. Set to the display before each live move.
+    internal Rectangle? Area{get;set;}
+    // A live reach has to look like a hand from across a room, not only in a plot:
+    // wide arcs, a wrong first direction, hesitation on the way, missing the control
+    // and coming back. Nothing is pressed until the exact checked point is reached.
+    Path Reach(Point start,Point end,double distance,Rectangle? room,Func<Point,double,double,Point> offset)
+    {
+        double ms=Journey(distance,room);
+        for(double size=1;;size*=.7){
+            var path=Attempt(start,end,distance,ms,size,offset);
+            if(size<.05||Area is not {} area||!area.Contains(start)||!area.Contains(end)||
+               Enumerable.Range(1,79).All(i=>area.Contains(path.At(i/80d))))return path;
+        }
+    }
+    Path Attempt(Point start,Point end,double distance,double ms,double size,Func<Point,double,double,Point> offset)
+    {
+        if(distance<40)return new(StrokeKind.Direct,Stroke(start,end,ms,size));
+        var parts=new List<Segment>();
+        var from=start;
+        double left=ms;
+        void Go(Point to,double time,double rest=0){parts.Add(Stroke(from,to,time,size,rest));from=to;left-=time;}
+        // Sometimes the hand sets off, slows down while the eyes find the control, and goes on.
+        if(distance>280&&Unit()<.28){
+            double part=.38+Unit()*.3;
+            Go(offset(start,distance*part,(Unit()<.5?-1:1)*distance*(.05+Unit()*.11)*size),ms*(.3+part*.5),Between(35,150));
+        }
+        double roll=Unit();
+        if(distance>120&&Behavior?.Careful!=true&&roll<.32){
+            double beyond=Math.Clamp(distance*(.035+Unit()*.055),8,55)*size;
+            Go(offset(end,beyond,Normal(0,beyond*.6)),Math.Max(ms*.4,left*.9),Between(30,110));
+            Go(end,Between(130,260));
+            return new(StrokeKind.Overshoot,[..parts]);
+        }
+        int corrections=distance<120?(roll<.65?0:1):roll<.52?0:roll<.87?1:2;
+        if(corrections==0){
+            Go(end,Math.Max(ms*.45,left));
+            return new(distance<110?StrokeKind.Direct:StrokeKind.Sweep,[..parts]);
+        }
+        double miss=Math.Clamp(distance*(.04+Unit()*.08),6,80)*size;
+        Go(offset(end,-miss,Math.Clamp(Normal(0,miss*.9),-1.6*miss,1.6*miss)),Math.Max(ms*.4,left*.86),Between(15,90));
+        if(corrections==2)Go(offset(end,-miss*(.15+Unit()*.25),Normal(0,miss*.25)),Between(110,210),Between(10,70));
+        Go(end,Between(120,250));
+        return new(StrokeKind.Correction,[..parts]);
+    }
+    Segment Stroke(Point start,Point end,double ms,double size,double rest=0)
+    {
+        double dx=end.X-start.X,dy=end.Y-start.Y;
+        double distance=Math.Max(1,Math.Sqrt(dx*dx+dy*dy));
+        double nx=-dy/distance,ny=dx/distance;
+        // How far the stroke leaves the straight line. Now and then it is nearly straight.
+        double peak=Math.Min(170,distance*(Unit()<.12?.02+Unit()*.03:.075+Unit()*.13))*size;
+        // The wrist turns around the same side for most of a session.
+        if(Unit()<.68?arc<0:arc>0)peak=-peak;
+        double shape=Unit(),first,second;
+        if(shape<.55){first=peak*(1.05+Unit()*.6);second=peak*(.9+Unit()*.6);}   // one arc
+        else if(shape<.75){first=peak*2.1;second=-peak*(.9+Unit()*.7);}          // sets off wrong, swings back
+        else if(shape<.88){first=peak*(.1+Unit()*.3);second=peak*2;}             // bends late
+        else{first=peak*2;second=peak*(.1+Unit()*.3);}                           // bends early
+        PointF Control(double along,double side)=>new((float)(start.X+dx*along+nx*side),(float)(start.Y+dy*along+ny*side));
+        double seconds=ms/1000;
+        var hand=new Unsteady(Math.Min(20,distance*(.006+Unit()*.014))*size,.8+Unit()*1.5,Unit()*2*Math.PI,
+            Math.Min(distance*.02,.8+Unit()*1.5)*size,Math.Max(1,seconds*(6+Unit()*4)),.1+Unit()*.3,1.4+Unit()*1.8);
+        return new(start,end,Control(.16+Unit()*.26,first),Control(.56+Unit()*.28,second),ms,.62+Unit()*.34,rest,Routine?.54:.65,hand);
     }
     // Travel time follows from the journey alone, so the pointer is predictable to watch.
     // Long moves cost less per pixel. A small control gets a little longer, which shows
@@ -306,9 +395,9 @@ internal sealed class HumanInput
     // Orientation is longest for the first press and brief when presses follow each other.
     internal int BeforeClick(){
         Enter(Rhythm.Orient);
-        if(Behavior is {Careful:true})return Paced(94,210);
-        if(Behavior is {Priority:WorkPriority.Precise})return Paced(69,144);
-        if(Routine)return run==0?Paced(44,106):Paced(30,75);
+        // A person looks at the control before pressing it.
+        if(Behavior is {Careful:true}or{Priority:WorkPriority.Precise})return Paced(200,480);
+        if(Routine)return run==0?Paced(140,340):Paced(100,250);
         return run==0?Paced(60,210):Paced(40,130);
     }
 
@@ -367,10 +456,14 @@ internal sealed class HumanInput
     // observation has its own time, so only the screen's settling time is kept here.
     internal int AfterAction(VisualAction action,VisualAction? next=null)
     {
-        if(Routine&&next?.Op=="click"){
-            if(action.Op=="click")return Paced(60,155);
-            if(action.Op=="type")return Paced(115,285);
-        }
+        // Finding the next control, or moving between keyboard and mouse, takes a moment.
+        if(Behavior!=null&&next!=null)return (action.Op,next.Op) switch{
+            ("click","click")=>Paced(300,750),
+            ("type","click")=>Paced(400,900),
+            ("click","type")=>Paced(250,600),
+            ("type",_)=>Paced(250,650),
+            _=>Paced(220,580)
+        };
         if(next==null)return action.Op switch{
             "scroll"=>Paced(320,700),
             "key"=>Paced(150,340),
@@ -481,6 +574,46 @@ internal sealed class HumanInput
         const double floor=60/1.1,width=21;
         return within>=floor+width?within:floor+width*Math.Exp((within-floor-width)/width);
     }
+    // The letter model keeps the relative timing of keys and words. A live
+    // session then types at an everyday speed instead of a practised typist's.
+    int Everyday(int gap,string text,int index)
+    {
+        if(Behavior is not {} state||gap<=0)return gap;
+        double scale=SessionBehavior.TypingPace*Mood(text,index,out int hesitation);
+        int floor=index>0&&index<text.Length&&text[index-1]==' '?60:KeyCoordination.MinimumGap;
+        return Math.Max(Math.Min(gap,floor),(int)Math.Round(gap*scale))+(state.Rethink?0:hesitation);
+    }
+    // Letters left until the next typing slip. Each distance is drawn afresh, and so is
+    // the carelessness behind it: two slips may come close together, or none for pages.
+    int slipIn=-1;
+    void DrawSlip()=>slipIn=1+(int)(-Math.Log(Math.Max(1e-9,1-mood.NextDouble()))*14*Math.Pow(10,mood.NextDouble()));
+    internal bool SlipDue(){
+        if(slipIn<0)DrawSlip();
+        if(slipIn>0)slipIn--;
+        return slipIn==0;
+    }
+    internal void Slipped()=>DrawSlip();
+    // People type in spurts. Each word gets its own speed, related to the last one,
+    // and now and then the hands stop to think or to look for a key. The draws
+    // depend only on positions in the text and no word is kept.
+    double spurt;
+    double Mood(string text,int index,out int hesitation)
+    {
+        hesitation=0;
+        bool inside=index>0&&index<text.Length;
+        double shift=Math.Sqrt(-2*Math.Log(Math.Max(1e-12,mood.NextDouble())))*Math.Cos(2*Math.PI*mood.NextDouble());
+        double chance=mood.NextDouble(),length=mood.NextDouble();
+        if(!inside)return 1;
+        char c=text[index],previous=text[index-1];
+        if(index==1||char.IsWhiteSpace(previous)){
+            spurt=Math.Clamp(.45*spurt+.30*shift,-.50,.60);
+            if(index>1&&chance<.13)hesitation=(int)(320+700*length*length);
+        }else if(chance<.014)hesitation=(int)(180+320*length);
+        // Digits, capitals and signs are further from the fingers' resting place.
+        double reach=char.IsLetter(c)&&!char.IsUpper(c)||c==' '?1:1.3;
+        return Math.Exp(spurt)*reach;
+    }
+
     // Time mapped letters or a separate space after an observed prefix. A planned
     // second contact can share timing, but Roll still checks its own prefix
     // before dispatch. This does not enable empty-field delivery shortcuts.
@@ -495,7 +628,7 @@ internal sealed class HumanInput
             while(size<12&&begin+size<text.Length&&text[begin+size]!=' ')size++;
             double delay=WordTransition(text,begin,size,state,Key(126,.15)*1.18,
                 Between(9,21),true,ref insertion.PreparedLetters);
-            int pause=(int)Math.Clamp(delay*1.1,60,820);
+            int pause=Everyday((int)Math.Clamp(delay*1.1,60,820),text,begin);
             return (pause,EntryHold(text,pause,current,null,false,false));
         }
         if(!MappedPair(current,next))return null;
@@ -504,12 +637,12 @@ internal sealed class HumanInput
            (!busy||second||!char.IsAsciiLetterLower(text[start])||!char.IsAsciiLetterLower(text[start+1])))return null;
         int index=start+(second?2:1);
         if(index>=text.Length||!char.IsAsciiLetterLower(text[index]))return null;
-        int gap=LetterInterval(text,index,false,current,next,false,true,busy);
+        int gap=Everyday(LetterInterval(text,index,false,current,next,false,true,busy),text,index);
         return (gap,Math.Min(gap-12,Paced(73,128)));
     }
 
     internal int CharacterGap(string text,int index,bool recovered=false,KeyStroke? from=null,KeyStroke? to=null,bool exactField=false)=>
-        LetterInterval(text,index,recovered,from,to,exactField,false);
+        Everyday(LetterInterval(text,index,recovered,from,to,exactField,false),text,index);
     int LetterInterval(string text,int index,bool recovered,KeyStroke? from,KeyStroke? to,bool exactField,bool insertion,bool busy=false)
     {
         if(index<=0)return 0;
@@ -621,19 +754,22 @@ internal sealed class HumanInput
             gap*=1.35;
             if(Unit()<.1)gap+=Between(120,380);
         }
-        return (int)Math.Clamp(gap,40,560);
+        return Everyday((int)Math.Clamp(gap,40,560),text,index);
     }
     // Reading happens concurrently with inference. It never fabricates mouse
     // movement or scrolls merely to appear busy.
     internal int ReadingMilliseconds(Frame frame)=>ReadingTimeForContent(Content(frame));
     internal int ReadingTimeForContent(double content)
     {
-        double full=300+2300*content;
+        // A live session gives a full page a few seconds and a nearly empty one a
+        // glance. Inference overlaps this, so only the remainder is visible.
+        bool live=Behavior!=null;
+        double full=live?700+2500*content:300+2300*content;
         var seen=Rhythm;
         Enter(Rhythm.Verify);
         int baseline=seen switch{
             // Checking the effect of a click or an entry is a glance, not a read.
-            Rhythm.Orient or Rhythm.Entry or Rhythm.Verify=>(int)(250+550*content),
+            Rhythm.Orient or Rhythm.Entry or Rhythm.Verify=>(int)(live?500+900*content:250+550*content),
             Rhythm.Scroll=>(int)(full*.7),
             _=>(int)full
         };

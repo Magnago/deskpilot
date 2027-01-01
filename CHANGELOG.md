@@ -2,6 +2,32 @@
 
 Development notes, newest first. Older entries describe the app as it was then, and mention builds and reports that are not in this repository.
 
+## 8.10.0 preview 125 | Human slows down
+
+Since preview 109 the reading pace only applied to requests that ask to read a document. Every other Human task, such as finding a fact or filling in a form, gave each page a short glance that mostly overlapped the model's own thinking time. Typing ran at roughly 50 to 100 words per minute and most clicks followed the pointer within a tenth of a second.
+
+Human now looks over each new page on any task, a few seconds for a full page and a glance for a nearly empty one, types at about two thirds of the earlier speed, moves the pointer more slowly, rests on a control before pressing it and takes a moment between controls. The time estimate starts from the new speeds. Explicit document reading keeps its words-per-minute pace. Robot is unchanged. The values approximate a student at ease with a computer, about 60 words per minute, and have not been compared with volunteers.
+
+The pointer no longer follows one clean curve. Human swings out in wide arcs, sometimes sets off the wrong way or hesitates halfway, and usually misses the control first and comes back. On a recording the earlier curves strayed only 4% from a straight line and still looked straight; the middle case is now about 12%. Typing comes in spurts: each word has its own speed, and now and then the hands stop to think or to look for a key. The pointer still ends exactly on the checked point, drags keep their steady path.
+
+While Human reads or waits for the next decision in a browser, the pointer no longer stands perfectly still. It drifts a little over plain parts of the page, never over links or buttons, and stops for good if the mouse is touched. With **Simulate typos** on, Human now also slips in ordinary web fields: a neighboring key after a random number of letters, sometimes twice in one note and often not for several fields, noticed at once or a few letters later, erased and typed again. Each step waits until the field holds exactly the expected text. Codes, numbers, search lists, address bars, passwords and sensitive requests are excluded.
+
+Human could also freeze after a pop-up window closed, because Windows did not return from the capture of that window. It now waits at most two seconds and continues. Robot still waits without a limit. When a result page changes its title late, Human now looks at it once more, without resubmitting, instead of stopping with a warning.
+
+## 8.10.0 preview 124 | Human browser Find
+
+Chrome can narrow the Find field as it displays the number of matches. Human records that change at the end of typing so a blinking cursor won't cause a false warning about a changed entry. Final confirmation still checks the same field, text, focus and exact bounds.
+
+## 8.10.0 preview 123 | Human browser review
+
+When the final screen differs from the one the model reviewed, Human now uses the same still capture method throughout the second review. This avoids switching between live and still images during that check. It still requires an exact match for an ordinary confirmation and warns if the page keeps changing. Robot retains its existing capture behavior.
+
+The live benchmark now accepts `--human` for site and lab tasks.
+
+## 8.10.0 preview 122 | Shared browser checks
+
+Human now uses the same browser checks as Robot for drag and drop, search fields, exact page links, shifting targets and final answers. Both modes also accept the same Haiku command formats. Human keeps its curved pointer travel, timed key presses, reading pauses and time estimate. Moving the mouse still pauses Human. Robot keeps its fast input and shared mouse.
+
 ## 8.10.0 preview 121 | Solid again, and always on top
 
 The frosted glass from preview 120 is gone. The bar and the answer card are solid and share one colour in each theme.

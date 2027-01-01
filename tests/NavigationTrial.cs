@@ -125,13 +125,16 @@ internal static class NavigationTrial
         }
         Frame done=Note("Order received"),bare=Note(""),loading=Note("Loading"),wait=Note("Loading. . .");
         Check(InputPacing.EmptyViewport(done)&&InputPacing.Sparse(done)&&!InputPacing.Sparse(bare),"a short confirmation differs from an empty page");
-        async Task<(Frame View,bool Quiet,long Ms)> Load(Func<long,Frame> at,bool ahead=false){
+        async Task<(Frame View,bool Quiet,long Ms)> Load(Func<long,Frame> at,bool ahead=false,bool robot=true){
             long now=0;
-            var r=await NavigationReadiness.Observe(at(0),false,true,ahead,_=>{now+=60;return Task.FromResult(at(now) with{});},()=>{},default,()=>now,(ms,_)=>{now+=ms;return Task.CompletedTask;});
+            var r=await NavigationReadiness.Observe(at(0),false,robot,ahead,_=>{now+=60;return Task.FromResult(at(now) with{});},()=>{},default,()=>now,(ms,_)=>{now+=ms;return Task.CompletedTask;});
             return (r.View,r.Quiet,now);
         }
         var quick=await Load(_=>done);
         Check(quick.Quiet&&quick.Ms is >=450 and <=800,"a short confirmation is read without a long wait");
+        var paced=await Load(_=>done,robot:false);
+        Check(paced.Quiet&&paced.Ms is >=450 and <=900&&!(await Load(_=>done,true,false)).Quiet,
+            "Human recognises a stable short page without scrolling it");
         var late=await Load(t=>t<900?bare:done);
         Check(late.Quiet&&late.View.Jpeg.AsSpan().SequenceEqual(done.Jpeg)&&late.Ms>=1200,"an empty page is still waited for");
         var busy=await Load(t=>t<1500?t/60%2==0?loading:wait:done);

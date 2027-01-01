@@ -5,7 +5,7 @@ using System.Windows.Automation;
 
 namespace DeskPilot;
 
-// Robot mode in a browser only. Addresses are read from the page itself, so
+// Browser addresses are read from the page itself, so
 // an answer never depends on a model copying a long link character by character.
 internal sealed class PageLinks
 {

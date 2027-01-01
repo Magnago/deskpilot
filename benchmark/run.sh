@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: ROUNDS="1 2 3" benchmark/run.sh [options] <task ids>
-# Options: --browser=Edge --size=900,700 --zoom=2 --lang=pt-BR --busy --model=haiku
+# Options: --human --browser=Edge --size=900,700 --zoom=2 --lang=pt-BR --busy --model=haiku
 # Uses the real mouse and keyboard, one task at a time. Press a key to stop.
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here/bin/Release/net10.0-windows" || { echo "Build benchmark/Sites.csproj first."; exit 1; }

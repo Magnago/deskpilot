@@ -104,7 +104,7 @@ internal static class NavigationReadiness
             if(empty){
                 if(!last.Jpeg.AsSpan().SequenceEqual(next.Jpeg))steady=clock();
                 // A short page that has been drawn is finished once not a single dot moves.
-                if(robot&&!fragment&&clock()-start>=450&&clock()-steady>=300&&InputPacing.Sparse(next)){
+                if(!fragment&&clock()-start>=450&&clock()-steady>=300&&InputPacing.Sparse(next)){
                     safe=await Read(true);
                     if(next.Jpeg.AsSpan().SequenceEqual(safe.Jpeg))return new(safe,!readAhead,shifted,probes);
                     next=safe;steady=clock();

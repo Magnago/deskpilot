@@ -10,7 +10,7 @@ internal sealed class TaskForecast
 {
     readonly Stopwatch watch=new();
     readonly Func<double> now;
-    double planning=4,actionCost=1.2,deadline,planStart,actionStart,currentCost,unplannedTyping;
+    double planning=6,actionCost=2,deadline,planStart,actionStart,currentCost,unplannedTyping;
     int rounds,panelsLeft;
     internal void ObservedGroup(int remaining){
         // An observed group replaces the rough number of rounds inferred from
@@ -24,6 +24,8 @@ internal sealed class TaskForecast
         panelsLeft=Math.Clamp(remaining,0,12);
         if(panelsLeft>0)rounds=Math.Max(rounds,panelsLeft+2);
     }
+    // About 60 words per minute, as Human types.
+    const double KeySeconds=.2,TypedWordSeconds=1.1;
     const double WordSeconds=60/232d,ViewWords=260;
     double expected,seen,glide;
     readonly bool unknownAtStart;
@@ -66,7 +68,7 @@ internal sealed class TaskForecast
             Reading=new ReadingWork(intent);
         // Initial per-decision allowance for the Terra visual planner, including
         // observation overhead. The first actual response supersedes this prior.
-        if(provider?.IsTerra()==true)planning=2.2;
+        if(provider?.IsTerra()==true)planning=4;
         // Initial round counts are rough priors. Use task complexity, not a
         // human reading rate, to forecast the program's own runtime.
         rounds=intent switch{
@@ -90,13 +92,13 @@ internal sealed class TaskForecast
             RegexOptions.IgnoreCase|RegexOptions.CultureInvariant|RegexOptions.NonBacktracking);
         if(int.TryParse(typing.Groups[1].Value,out int length)){
             bool wordsUnit=typing.Groups[2].Value.ToLowerInvariant() is "word" or "words" or "palavra" or "palavras";
-            unplannedTyping=length*(wordsUnit?.5:.10);
+            unplannedTyping=length*(wordsUnit?TypedWordSeconds:KeySeconds);
         }
         // Wording an answer costs thought as well as typing.
         var writing=Regex.Match(request,@"\b(?:summary|answer|reply|paragraph|note|essay|resumo|resposta|parágrafo|texto)\s+(?:of|with|in|de|com|em)\s+(?:about\s+|around\s+|cerca de\s+)?([1-9]\d{0,3})\s+(?:words|palavras)\b",
             RegexOptions.IgnoreCase|RegexOptions.CultureInvariant|RegexOptions.NonBacktracking);
         if(unplannedTyping==0&&int.TryParse(writing.Groups[1].Value,out int composed))
-            unplannedTyping=composed*.6+Math.Clamp(composed*.45,2.5,30);
+            unplannedTyping=composed*TypedWordSeconds+Math.Clamp(composed*.45,2.5,30);
         unknownAtStart=words==0&&SessionBehavior.DocumentRead(request)&&!InputRules.NoScreen(request);
         expected=words;
         InitialSeconds=deadline=Ahead(rounds);
@@ -112,7 +114,7 @@ internal sealed class TaskForecast
         deadline=planStart+Ahead(rounds);
     }
     double Cost(VisualAction action)=>action.Op switch{
-        "type"=>Math.Max(actionCost,(action.Value?.Length??0)*.10),
+        "type"=>Math.Max(actionCost,(action.Value?.Length??0)*KeySeconds),
         "open" or "switch"=>Math.Max(1.5,actionCost),
         "wait"=>Math.Max(.1,(action.Amount??1000)/1000d),
         _=>actionCost

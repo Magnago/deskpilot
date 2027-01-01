@@ -5,7 +5,7 @@ namespace DeskPilot;
 internal sealed partial class Desktop
 {
     internal bool VisualReading{get;init;}
-    internal bool RobotReading{get;init;}
+    internal bool ReadingTask{get;init;}
     // Set while screens are gathered without the model, so that none is passed over.
     internal bool OneViewOnly{get;set;}
     internal int WheelSent{get;private set;}
@@ -168,8 +168,8 @@ internal sealed partial class Desktop
     }
     async Task Wheel(WindowContext ctx,Point p,int amount,ScanPair? scan,Frame reference,WheelTrail? trail){
         WheelSent=0;WheelStop=null;GlideSeconds=0;
-        BeforeWheel=pace==Pace.Robot&&Web(ctx)?Glimpse.Take(Frame.Rect(ctx.Window)):null;
-        bool inspect=human?.Behavior?.InspectScroll==true||pace==Pace.Robot&&(RobotReading||OneViewOnly);
+        BeforeWheel=policy.Browser(ctx)?Glimpse.Take(Frame.Rect(ctx.Window)):null;
+        bool inspect=ReadingTask||OneViewOnly||human?.Behavior?.InspectScroll==true;
         var probe=inspect?ReadPaneWithin(ctx,p):null;
         if(human!=null)await Task.Delay(human.BeforeScroll(),stop);
         var pane=probe!=null?await probe:null;

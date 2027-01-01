@@ -29,6 +29,8 @@ These checks run offline. They do not move your mouse or call a model.
 
 Many other options in `tests/Checks.cs` are live trials. They **do** take over the mouse and keyboard, and some use your model allowance. So does the [benchmark](benchmark).
 
+To compare Robot and Human, run `& $exe --browser-check parity` while the desktop is idle. It uses real input in a temporary Chrome profile, a local page and scripted replies. It checks a shifting button, a search field that replaces itself, a drag, a scroll and an exact link. Physical input stops the trial.
+
 To make a release package, use an output folder that does not exist yet:
 
 ```powershell

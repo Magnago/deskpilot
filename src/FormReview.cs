@@ -70,6 +70,9 @@ internal sealed record FormReview(WindowContext Owner,Frame Before,string Propos
 
     // The ordinary draft path also has to survive a repaint during the
     // model call. A second answer alone cannot certify a stale receipt.
+    // The same window with a new caption: the result page replaced the form late.
+    internal static bool Arrived(WindowContext owner,WindowContext? active)=>
+        owner!=active&&Desktop.SameOwner(owner,active);
     internal static bool Current(WindowContext owner,WindowContext? active,Frame shown,Frame fresh,bool protectedView)=>
         !protectedView&&owner==active&&shown.Host==null&&fresh.Host==null&&
         shown.Handle==owner.Window&&shown.Pid==owner.Pid&&fresh.Handle==owner.Window&&fresh.Pid==owner.Pid&&

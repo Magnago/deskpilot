@@ -156,7 +156,7 @@ internal sealed partial class Desktop
         var h=ctx.Window;
         if(!Hits(h,end))throw new Reobserve("Drag end outside window.");
         var destination=await SettledTarget(ctx,end);
-        if(human==null&&pace!=Pace.Robot){
+        if(!policy.Enabled){
             Guard(h);CheckPointer(from);
             Send(new Input{MouseFlags=2});
             try{await Move(h,end,true);}
@@ -175,7 +175,7 @@ internal sealed partial class Desktop
             Guard(h,true);CheckPointer(last);
             return DragInfo();
         }
-        bool web=pace==Pace.Robot&&Web(ctx);
+        bool web=policy.Browser(ctx);
         var grip=new Grip(h,Read,stop,web?state=>DragHelper(h,state):null);
         void Cancel(){
             stop.ThrowIfCancellationRequested();

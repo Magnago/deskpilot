@@ -64,6 +64,26 @@ internal static class ReviewRace
             "a draft cannot follow a different foreground window");
         Checks.Check(!r.Confirm(owner,image,owner,other)&&r.Disputed&&r.Draft==null,
             "a late repaint removes the provisional answer");
+        var browser=owner with{App=new AppSpec("Browser",IsBrowser:true)};
+        var paced=new Desktop(default,Pace.Humanized){HybridViews=true};
+        var robot=new Desktop(default,Pace.Robot){HybridViews=true};
+        paced.BeginPassiveRetry(owner with{App=null});
+        Checks.Check(!paced.ConsistentSnapshots,"a native review does not change capture mode");
+        paced.BeginPassiveRetry(browser);
+        robot.BeginPassiveRetry(browser);
+        Checks.Check(paced.ConsistentSnapshots&&!robot.ConsistentSnapshots&&
+            !ResultReview.SameFrame(image,image with{Jpeg=[..image.Jpeg,0]}),
+            "only Human pins disputed browser reviews to still capture and comparison remains exact");
+        var find=new System.Windows.Rect(100,20,236,45);
+        Checks.Check(Desktop.BrowserEdit.Narrowed(find,new(100,20,215,45)),
+            "the result counter can narrow the original Find field during typing");
+        Checks.Check(!Desktop.BrowserEdit.Narrowed(find,new(101,20,215,45))&&
+            !Desktop.BrowserEdit.Narrowed(find,new(100,21,215,45))&&
+            !Desktop.BrowserEdit.Narrowed(find,new(100,20,215,42))&&
+            !Desktop.BrowserEdit.Narrowed(find,new(100,20,242,45))&&
+            !Desktop.BrowserEdit.Narrowed(find,new(100,20,0,45))&&
+            !Desktop.BrowserEdit.Narrowed(find,System.Windows.Rect.Empty),
+            "a moved, taller or shorter, wider or missing editor cannot replace the original bounds");
         Checks.Check(new[]{"click","move","drag","scroll","type","key","paste","open","switch","capture","zoom"}
             .All(op=>!r.Allows([new(op)]))&&!r.Allows([new("see"),new("click")])&&
             new[]{"verified","done","wait","see"}.All(op=>r.Allows([new(op)])),

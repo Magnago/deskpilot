@@ -6,7 +6,7 @@ using System.Text.Json;
 using System.Windows.Automation;
 using DeskPilot;
 
-// Live benchmark. One task per process, Robot mode, throwaway signed-out browser profile.
+// Live benchmark. One task per process, throwaway signed-out browser profile.
 // Real mouse or keyboard input from the operator ends the run and is reported as such.
 static class Sites {
     record Site(string id,string kind,string start,string host,string goal);
@@ -206,9 +206,13 @@ static class Sites {
         }
     }
     static async Task<bool> Exercise(Workspace view,Site site){
+        bool human=Environment.GetCommandLineArgs().Contains("--human");
+        if(human&&Environment.GetCommandLineArgs().Any(a=>a is "app" or "--busy" or "--launch"))
+            throw new ArgumentException("--human is for ordinary site and lab tasks only.");
+        var pace=human?Pace.Humanized:Pace.Robot;
         if(Environment.GetCommandLineArgs().Contains("app"))return await AppWindow(view,site);
         view.Hide();
-        var opener=new Desktop(limit.Token,Pace.Robot);
+        var opener=new Desktop(limit.Token,pace);
         await opener.Idle(600);
         await Launch(site.start);
         await Task.Delay(4000,limit.Token);
@@ -241,11 +245,11 @@ static class Sites {
         var watch=new TakeoverWatch(life);
         var log=new List<string>();
         void Log(string s){log.Add(s);Console.WriteLine(s);}
-        Console.WriteLine($"BEGIN {site.id} Robot {Model.Label()}");
+        Console.WriteLine($"BEGIN {site.id} {(human?"Human":"Robot")} {Model.Label()}");
         using var quiet=new CancellationTokenSource();Task busy=Task.CompletedTask;
         var timer=Stopwatch.StartNew();
         try{
-            await watch.Start(shareMouse:true);
+            await watch.Start(shareMouse:!human);
             if(Environment.GetCommandLineArgs().Contains("--busy"))busy=Busy(quiet.Token);
             if(Environment.GetCommandLineArgs().Contains("--launch")){
                 // Open a program while somebody uses the mouse. Close it only if it was not open before.
@@ -259,7 +263,10 @@ static class Sites {
                     await Task.Delay(800);
                 }
             }
-            answer=await session.Run(site.goal,ctx,false,true,false,false,Pace.Robot,VideoMode.Hybrid,target.Window,Log,_=>{},life.Token);
+            var forecast=human?new TaskForecast(site.goal,provider:Model):null;
+            forecast?.Resume();
+            answer=await session.Run(site.goal,ctx,false,true,false,false,pace,VideoMode.Hybrid,target.Window,Log,_=>{},life.Token,
+                draftCorrections:human,forecast:forecast);
         }catch(Exception e){
             error=e.GetType().Name+": "+e.Message;
             stopCause=watch.Escape?"escape":watch.Taken?"operator input":e is OperatorIntervention?"pointer or focus change":life.IsCancellationRequested?"time limit":"app stopped";

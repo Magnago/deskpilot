@@ -55,6 +55,9 @@ internal static class FormReviewChecks
         Check(Start(true)==null&&Start(mask:true)==null&&FormReview.AfterPress(form,null,owner,false,false)==null&&
             FormReview.AfterPress(form,"test",owner with{TitleStamp=12},false,false)==null,
             "navigation, masking, missing proposal or changed title disables early review");
+        Check(FormReview.Arrived(owner,owner with{TitleStamp=12})&&!FormReview.Arrived(owner,owner)&&!FormReview.Arrived(owner,null)&&
+            !FormReview.Arrived(owner,owner with{Window=owner.Window+1,TitleStamp=12})&&!FormReview.Arrived(owner,owner with{Pid=owner.Pid+1}),
+            "only a new caption on the same window counts as the result page arriving late");
         Check(FormReview.Current(owner,owner,changed,changed with{Jpeg=[..changed.Jpeg]},false)&&
             !FormReview.Current(owner,owner,changed,blank,false)&&
             !FormReview.Current(owner,owner,changed,changed,true)&&

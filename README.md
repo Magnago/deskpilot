@@ -94,11 +94,11 @@ The chat never opens by itself. Earlier answers are one click away, under the ch
 
 <img src="docs/images/settings.png" alt="DeskPilot settings with Mode, Model and Theme" align="right" width="380">
 
-**Robot** is the default. It goes as fast as the apps and the model allow. Use it for real work, above all on websites.
+**Robot** is the default. It goes as fast as the apps and the model allow. You can use the mouse between actions.
 
-**Human** moves, types and reads at a natural pace, with an estimate of the time left. It was made for a university robotics demonstration, where people need to follow what the machine is doing. It can also show and correct small typos in Word and Notepad, which you can turn off in Advanced.
+**Human** moves, types and reads at a natural pace, with an estimate of the time left. It was made for a university robotics demonstration, where people need to follow what the machine is doing. It can also make and correct small typos in web forms, Word and Notepad, which you can turn off in Advanced.
 
-The newest website fixes are in Robot mode only, including drag and drop, exact links and pages that shift.
+Both modes use the same task loop and browser checks for drag and drop, search fields, exact page links and targets that shift while a page loads. Human pauses when you move the mouse or type. It also pauses to read each view before scrolling further.
 
 <br clear="right">
 

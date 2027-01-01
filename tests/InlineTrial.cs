@@ -154,7 +154,7 @@ internal static class InlineTrial
         var gaps=new List<int>();
         for(int j=0;j<96;j++){
             var timing=back.Hands.InsertionTiming(exact,run,2,a,l);
-            if(timing is not {} contact||contact.Gap<KeyCoordination.MinimumGap||contact.Gap>500||
+            if(timing is not {} contact||contact.Gap<KeyCoordination.MinimumGap||contact.Gap>1900||
                 contact.Hold<1||contact.Hold>contact.Gap-12)throw new Exception("invalid timing");
             gaps.Add(contact.Gap);
         }

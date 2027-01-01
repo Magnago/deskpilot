@@ -65,3 +65,59 @@ The same 30 tasks, one run each, on 117 without other mouse use. The Terra round
 Haiku was faster on 6 of those 29 tasks. The one failure was the long form. Haiku wrote a sentence before its commands, and DeskPilot threw the whole reply away. Since 118 DeskPilot keeps the commands, and the long form then passed 5 of 5 with Haiku, with a median of 26.6 s.
 
 On the 118 code, Haiku Medium also passed 10 of 10 runs on 8 pages. Two of them were public practice forms that DeskPilot had not been tested on before, run twice each: one with choices and a time field, one with a date picker. The other six were run once each. Some replies still had no commands at all. DeskPilot asked again and the tasks finished.
+
+## Human mode on previews 122–124
+
+The 135-run comparison used preview 122 for all five rounds. The Robot column comes from the first preview 114 archive. Later Robot builds passed separate follow-ups above. Public pages and model responses can change, so these scores cannot establish parity with today's Robot build.
+
+| Same 27 tasks, five rounds | Robot 114 | Human 122 |
+|---|---:|---:|
+| Passed by the original checker | 126/135 | 134/135 |
+| Public sites | 86/95 | 94/95 |
+| Local pages including three misleading pages | 40/40 | 40/40 |
+| Drag and drop | 1/5 | 5/5 |
+| Flights | 0/5 | 5/5 |
+| Canada passport search | 5/5 | 4/5 |
+| Returned links matching the browser address | 62/62 | 61/61 |
+| Answers warning that the final screen kept changing | 16 | 35 |
+| Median session time excluding browser startup | 13.9 s | 23.3 s |
+
+Human scored 27, 27, 26, 27 and 27 out of 27. In round three the study guard stopped a click on a search result starting with “Pay your passport fee”. The guard stayed in place and the miss counts. Both later rounds completed that search.
+
+The 135 Human runs used GPT-6.1 Terra at medium effort with Fast requested, Hybrid vision, native Human input and a fresh signed-out Chrome profile per task. They replayed the original prompts, order, local fixtures and scoring script. All 135 logs show Terra responses. Fast was explicitly logged 128 times. The seven remaining logs did not identify the inference tier. Each recorded DLL hash matched the packaged build. The desktop app's shared task loop handled the work. Human retained timed typing, pointer travel, reading pauses and takeover on operator input.
+
+### Follow-up builds
+
+The following runs were scored separately. They do not replace any of the original 135 results.
+
+| Human build | Live model | Coverage | Passed | Warnings about changing screens |
+|---|---|---|---:|---:|
+| 123 | Terra Medium | All 27 tasks once | 24/27 | 0 |
+| 124 | Terra Medium | First 26 tasks | 26/26 | 1 |
+| 124 | Haiku 5.5 Medium via Claude Code | MDN, then four more runs each of Wikipedia, GitHub and Flights | 13/13 | 0 |
+
+Preview 123 used consistent still captures for the second, observation-only review after a screen mismatch. Wikipedia and GitHub stopped during Find verification. A flight search stopped when the destination field could not be confirmed after one character. One blank browser window was reopened before its task.
+
+Chrome narrowed the Find editor from 236 to 215 pixels as the match count appeared. Preview 124 records the narrower bounds at the end of typing in Human mode. The local Chrome test (`--browser-check find`) confirmed that the original bounds and a subsequently changed query both fail verification. The final screen and focus checks remain in place.
+
+On preview 124 the 39 attempts covered all 27 tasks, with five attempts each for Wikipedia, GitHub and Flights. All 24 returned links matched the address bar. BBC produced the one screen warning. The interrupted flight entry did not recur in the same way, so these passes do not prove that all interrupted entries will recover. The final build passed 2,475 core checks, 64 navigation checks and 44 Python tests.
+
+### Scoring limits
+
+The original checker compares local submissions with server records and uses patterns for public answers. All five public practice form URLs on 122 also contained the three requested field values. The BBC, weather and map tasks have no independent reference. The essay check looks for only two names. A screenshot review found a different name misspelled in one Human answer and one archived Robot answer that both passed. Scores measure task completion under these checks. They do not measure how closely the pacing resembles a person's movements.
+
+## Preview 125
+
+Terra Medium with Fast, one computer, throwaway browser profile. Six tasks: a Wikipedia lookup, a public practice form, a pop-up window, a GitHub lookup, a long local form and a page with a misleading notice.
+
+| Test | Result |
+|---|---|
+| Human, six tasks, final build | 6 of 6, 180 s in total |
+| Robot, six tasks, final build | 6 of 6, 84 s in total |
+| Robot, pop-up task repeated | 10 of 10, no freeze |
+| Human, pop-up task repeated, two earlier builds of 125 | 14 of 15. The capture hang happened in 3 runs and Human continued each time |
+| Page navigation checks and browser parity | Passed |
+
+The one failed run sent the right code but ended with a warning instead of the answer, because the result page changed its title late. That is fixed and covered by an offline check, but the situation has not come back in a live run. Robot shares the code behind both problems and was left unchanged.
+
+On an earlier build of 125, 46 recorded pointer movements strayed from the straight line by 13% of the distance in the middle case. In the final Human run one typing slip appeared and was corrected. Nobody has compared these movements with recordings of real people.

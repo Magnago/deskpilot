@@ -58,6 +58,23 @@ internal static class BehaviorChecks
         state.Observe(owner,blank);
         Checks.Check(ReferenceEquals(hand,state.Hands)&&state.Requests==2&&hand.Tempo==tempo&&state.Visits==2,"one conversation retains its rhythm and layout familiarity");
         Checks.Check(state.Intent==AttentionTask.Study&&state.Attention(2000,.8)>find,"studying and locating on identical screens have different budgets");
+        // A lookup has no reading timer. It still has to look like somebody searching the page.
+        foreach(string goal in new[]{"Find the price of sample X","Click Review","Type compare both offers"}){
+            var live=State();live.Begin(goal,false,natural:true);live.Observe(owner,blank);
+            live.Hands.Page();
+            int survey=live.Hands.ReadingTimeForContent(1);
+            live.Hands.Page();
+            int sparse=live.Hands.ReadingTimeForContent(.1);
+            live.Hands.BeforeClick();
+            live.Acted(new("click",X:20,Y:10),blank.ImageSize);live.Observe(owner,blank);
+            int glance=live.Hands.ReadingTimeForContent(.5);
+            Checks.Check(live.Target==null&&survey is >=3200 and <=9000&&sparse is >=900 and <=3200&&sparse<survey*.5&&glance>=900&&glance<survey*.5,
+                $"a full page takes seconds to look over without a reading request ({survey}, {sparse} sparse, {glance} after a click, ms)");
+        }
+        double Gap(VisualAction first,VisualAction next)=>Enumerable.Range(0,200).Average(i=>{
+            var live=new SessionBehavior(i);live.Begin("Fill the form",false);return live.Hands.AfterAction(first,next);});
+        Checks.Check(Gap(new("click"),new("click"))>420&&Gap(new("type"),new("click"))>520&&Gap(new("click"),new("type"))>340,
+            "a live session takes a moment between controls");
         Checks.Check(SessionBehavior.Classify("Compare costs")==AttentionTask.Compare&&SessionBehavior.Classify("Digite aqui")==AttentionTask.Transcribe&&SessionBehavior.Classify("Write a memo")==AttentionTask.Compose,"task intent distinguishes comparison, copying and composing");
         int learned=state.Attention(2000,.8);
         state.Acted(new("click",X:200,Y:30),blank.ImageSize);
@@ -88,9 +105,41 @@ internal static class BehaviorChecks
         now+=610000;
         state.Begin("Find a fact",false);
         Checks.Check(state.Stored==0,"idle memory expires");
-        double[] timings=[..Enumerable.Range(0,200).Select(i=>new SessionBehavior(i).Hands.Pointer(new(0,0),new(400,0))).Where(p=>p.Kind==StrokeKind.Sweep).Select(p=>p.Milliseconds)];
-        Checks.Check(timings.Distinct().Count()>100&&timings.All(t=>t is >=260 and <=360),
-            "routine 400 px session sweeps vary in a brisk range");
+        double[] timings=[..Enumerable.Range(0,600).Select(i=>new SessionBehavior(i).Hands.Pointer(new(0,0),new(400,0))).Where(p=>p.Kind==StrokeKind.Sweep).Select(p=>p.Milliseconds)];
+        Checks.Check(timings.Distinct().Count()>100&&timings.All(t=>t is >=380 and <=720),
+            "routine 400 px session sweeps vary in an everyday range");
+        // Shown to an audience: no stroke may look drawn with a ruler or a compass.
+        var landing=new Point(620,260);
+        var reaches=Enumerable.Range(0,400).Select(i=>new SessionBehavior(i*7919).Hands.Pointer(Point.Empty,landing)).ToArray();
+        double length=Math.Sqrt(620*620+260*260d);
+        double Off(Point p)=>Math.Abs(620d*p.Y-260d*p.X)/length;
+        double[] bows=[..reaches.Select(p=>Enumerable.Range(1,99).Max(i=>Off(p.At(i/100d)))/length)];
+        Checks.Check(reaches.All(p=>p.Start==Point.Empty&&p.End==landing&&p.At(1)==landing),"an unsteady hand still lands exactly on the planned point");
+        int missed=reaches.Count(p=>p.Kind is StrokeKind.Correction or StrokeKind.Overshoot);
+        Checks.Check(missed is >240 and <360&&reaches.Any(p=>p.Kind==StrokeKind.Overshoot)&&reaches.Any(p=>p.Kind==StrokeKind.Sweep),
+            $"most long reaches miss the control first and come back ({missed} of 400)");
+        // The first version strayed 4% on a real recording and still looked straight.
+        Checks.Check(bows.Order().ElementAt(200)>.10&&bows.Count(b=>b<.05)<60&&bows.Max()<.45,
+            $"paths visibly leave the straight line, by {bows.Order().ElementAt(200):P0} of the distance in the middle case");
+        Checks.Check(reaches.Select(p=>p.At(.5)).Distinct().Count()>300,"the same journey is never drawn twice");
+        var display=new Rectangle(0,0,1920,1200);
+        Checks.Check(Enumerable.Range(0,300).All(i=>{
+            var s=new SessionBehavior(i*7919);s.Hands.Area=display;
+            var p=s.Hands.Pointer(new(30,1190),new(1900,1180));
+            return p.End==new Point(1900,1180)&&Enumerable.Range(0,81).All(k=>display.Contains(p.At(k/80d)));
+        }),"wide arcs stay on the display");
+        // Overall speed per word, not only key by key, has to rise and fall.
+        const string prose="we will all meet in the small hall after lunch and then walk to the old station together before the rain starts";
+        double[] spread=[..Enumerable.Range(0,120).Select(i=>{
+            var s=new SessionBehavior(i*7919);s.Begin("Copy this",false);s.Hands.TypeStart();
+            List<double> words=[];double sum=0;int n=0;
+            for(int k=1;k<prose.Length;k++){
+                sum+=s.Hands.CharacterGap(prose,k);n++;
+                if(prose[k]==' '){words.Add(sum/n);sum=0;n=0;}
+            }
+            return words.Max()/words.Min();
+        })];
+        Checks.Check(spread.Order().ElementAt(60)>2.2,$"the fastest word is typed {spread.Order().ElementAt(60):F1} times as fast as the slowest");
         var ordinary=new SessionBehavior(37).Hands;
         var grip=ordinary.Pointer(Point.Empty,new(400,0),dragging:true);
         Checks.Check(grip.Milliseconds>=530,"a drag retains its measured grip and travel time");

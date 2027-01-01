@@ -93,11 +93,19 @@ static class NaturalPaceChecks
             catch(OperationCanceledException){Check(c.NewWords==0&&c.Owed==0,"a failed decision leaves the passage unread");break;}
         }
 
+        var stuck=new TaskCompletionSource();
+        Check(!await VideoFeed.Finished(stuck.Task,TimeSpan.FromMilliseconds(40)),"a capture that never ends does not hold up the task");
+        Check(await VideoFeed.Finished(Task.CompletedTask,TimeSpan.FromSeconds(2))&&await VideoFeed.Finished(Task.FromCanceled(new(true)),null),
+            "an ordinary capture still closes completely");
+        var unlimited=VideoFeed.Finished(stuck.Task,null);
+        await Task.Delay(60);Check(!unlimited.IsCompleted,"without a limit the earlier wait is unchanged");
+        stuck.SetResult();Check(await unlimited,"and it ends with the capture");
+
         double at=0;
         var f=new TaskForecast("Read the 6800-word report and summarize it",()=>at,Provider.TerraFast);
         Check(f.InitialSeconds is >1680 and <2160,$"a 6800-word report is forecast at {f.InitialSeconds/60:F0} minutes");
         var w=new TaskForecast("Read the 6800-word report and type a summary of about 40 words",()=>at,Provider.TerraFast);
-        Check(w.InitialSeconds-f.InitialSeconds is >30 and <60,"composing the requested summary is part of the forecast");
+        Check(w.InitialSeconds-f.InitialSeconds is >50 and <85,"composing the requested summary is part of the forecast");
         var g=new TaskForecast("Read the full report",()=>at,Provider.TerraFast);
         Check(g.Caption=="Estimating…"&&g.Summary.Contains("initial unknown"),"unknown reading scope has no misleading startup countdown");
         Check(f.Caption.EndsWith(" left"),"declared length has a first estimate");
