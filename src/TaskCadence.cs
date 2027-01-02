@@ -74,7 +74,8 @@ internal sealed class TaskCadence
         VisualAction[] batch;
         try{batch=VisualAction.Parse(reply,true,true,true,false,true);}
         catch(System.Text.Json.JsonException){return default;}
-        if(batch is [{Op:"scroll",Amount:<=-2 and var amount,ReadAhead:false}])
+        // Whatever follows a scroll is planned again on the next view.
+        if(batch is [{Op:"scroll",Amount:<=-2 and var amount,ReadAhead:false},..])
             return new(viewTicks>0?Math.Clamp(-amount/viewTicks*.9,.35,.75):.5,0);
         // Wording an answer takes thought. Copying supplied text does not.
         if(intent is AttentionTask.Transcribe or AttentionTask.Edit)return default;
@@ -210,12 +211,13 @@ internal sealed class TaskCadence
         }
         // 238 wpm is an English nonfiction reference. Use only plausible
         // rates, even when the target is implausible for the visible text.
-        double rate=careful?195:238+(0.5-patience)*26;
+        // Text that has to be summarized or answered from is read more slowly.
+        double rate=Natural?(careful?175:ScreenReading.StudyRate+(0.5-patience)*26):careful?195:238+(0.5-patience)*26;
         // A comparison requires pairing each item with its values. Keep the
         // same effort factor as visual scans, applied only to new material.
-        if(comparing)rate=Math.Max(175,rate/SessionBehavior.ComparisonFactor);
+        if(comparing)rate=Math.Max(Natural?155:175,rate/SessionBehavior.ComparisonFactor);
         // Attention drifts between passages. Keep the average rate.
-        if(Natural)rate=Math.Clamp(rate*Vary(.06),170,290);
+        if(Natural)rate=Math.Clamp(rate*Vary(.06),145,250);
         double nominal=words*60000d/rate;
         double available=Math.Max(0,(atStart??Remaining)-1300);
         // Spread a feasible target over the unread share, recalculating

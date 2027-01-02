@@ -67,13 +67,14 @@ internal sealed class IdleHand(Point start,Rectangle area,Func<Point> at,Func<Po
 
 internal sealed partial class Desktop{
     internal IdleHand? Rest(WindowContext owner,Frame frame,Point pointer){
-        if(human?.Behavior is not {Careful:false}||link!=null||SharedMouse.Live!=null||SharedMouse.At!=pointer)return null;
+        if(human?.Behavior is not {Careful:false}||link!=null||SharedMouse.At!=pointer||Cursor.Position!=pointer)return null;
         var display=Screen.AllScreens.Select(s=>s.Bounds).FirstOrDefault(b=>b.Contains(pointer));
         var area=Rectangle.Intersect(display,Rectangle.Inflate(frame.Bounds,-40,-40));
         if(!area.Contains(pointer))return null;
         return new(pointer,area,()=>SharedMouse.At,p=>{
             if(stop.IsCancellationRequested||!InFront(owner.Window)||GetAsyncKeyState(1)<0||GetAsyncKeyState(2)<0)return false;
-            Cursor.Position=p;
+            if(SharedMouse.Live is {} shared){if(!shared.Drift(p))return false;}
+            else Cursor.Position=p;
             Placed=p;
             return true;
         },async p=>{

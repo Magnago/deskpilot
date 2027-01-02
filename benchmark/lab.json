@@ -1,5 +1,12 @@
 [
  {
+  "id": "quiz",
+  "kind": "Questions about a text",
+  "start": "http://127.0.0.1:8765/quiz",
+  "host": "127.0.0.1",
+  "goal": "Read the text on this page and answer the 4 questions below it. Click Finish once and tell me the result and the code shown."
+ },
+ {
   "id": "longform",
   "kind": "Long form",
   "start": "http://127.0.0.1:8765/longform",
@@ -12,6 +19,20 @@
   "start": "http://127.0.0.1:8765/article",
   "host": "127.0.0.1",
   "goal": "Read this whole article from top to bottom, without using Find. Then tell me who the first keeper was, the year the bell was replaced, how high the tower stood after the repair, and who signed the final entry."
+ },
+ {
+  "id": "lesson",
+  "kind": "Text and questions, not announced",
+  "start": "http://127.0.0.1:8765/lesson",
+  "host": "127.0.0.1",
+  "goal": "Complete this activity, click Finish once and tell me the result and the code shown."
+ },
+ {
+  "id": "story",
+  "kind": "Reading a short article",
+  "start": "http://127.0.0.1:8765/story",
+  "host": "127.0.0.1",
+  "goal": "Read this whole article from top to bottom, without using Find. Then tell me who the first keeper was and the year the bell was replaced."
  },
  {
   "id": "panes",

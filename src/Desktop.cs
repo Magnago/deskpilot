@@ -73,11 +73,16 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
         bool Down(int key)=>GetAsyncKeyState(key)<0&&own?.Contains((ushort)key)!=true;
         if(Down(0x1b)) throw new OperationCanceledException();
         if(!InFront(target))throw new InteractionChangedException("Stopped because focus changed.");
+        SharedKeyboard.Live?.Follow(target);
         // Between steps the operator may be clicking elsewhere with the shared mouse.
         bool buttons=SharedMouse.Live is not {} shared||shared.Holding;
+        // Held since before this window came to the front. Look again instead of giving up.
+        if(SharedKeyboard.Live!=null&&(Down(16)||Down(17)||Down(18)||Down(91)||Down(92)))
+            throw new InteractionChangedException("Stopped because a modifier key is held.");
         if(buttons&&((GetAsyncKeyState(1)<0)!=dragging || GetAsyncKeyState(2)<0) ||
            Down(16) || Down(17) || Down(18) || Down(91) || Down(92))
             throw new OperatorIntervention("Stopped because a mouse or modifier key is held.");
+        if(human!=null)SharedMouse.Live?.Renew();
     }
     void SendUnit(char c)=>Send(new Input{Kind=1,Character=c,KeyFlags=4},new Input{Kind=1,Character=c,KeyFlags=6});
     void Send(params Input[] events)
@@ -310,31 +315,78 @@ internal sealed partial class Desktop(CancellationToken stop,Pace pace,HumanInpu
     // True when it was the operator's click that took the window away.
     internal bool Interrupted(WindowContext ctx)=>SharedMouse.Live is {} mouse&&!InFront(ctx.Window)&&mouse.Clicks!=seenClicks;
     int seenClicks=SharedMouse.Live?.Clicks??0;
-    // The operator clicked another window while Robot was working. Wait until that click
+    // The operator clicked another window while DeskPilot was working. Wait until that click
     // is over, then return to the task. A window opened by the task itself is left in front.
     internal async Task<bool> Reclaim(WindowContext? ctx,HashSet<nint> known){
         if(SharedMouse.Live is not {} mouse||ctx==null)return false;
         int counted=mouse.Clicks;
         // A click still on its way to another window is not over yet. Keep it in mind.
-        if(InFront(ctx.Window)){if(mouse.Settled(450))seenClicks=counted;return false;}
+        if(InFront(ctx.Window)){
+            if(mouse.Settled(450))seenClicks=counted;
+            if(SharedKeyboard.Live is {} held){held.Follow(ctx.Window);await held.Released(stop);}
+            return false;
+        }
+        if(Background.Active)await Background.TrayClosed(stop);
         GetWindowThreadProcessId(Front(),out uint owner);
         if(owner==Environment.ProcessId)throw new OperatorIntervention("DeskPilot was opened.");
+        // A window of the task closed, and the one behind it belongs to the operator. Go back to
+        // the task's earlier window. The caller then follows it as usual.
+        if(!ctx.Alive&&Successor(ctx,known,false)==null&&Earlier?.Invoke(ctx) is {} earlier){
+            await Free();
+            counted=mouse.Clicks;
+            await RaiseFully(earlier.Window);
+            seenClicks=counted;
+            return false;
+        }
         if(mouse.Clicks==seenClicks)return false;
         // Another program opened with that click belongs to the operator, not to the task.
         bool opened=Front() is var front&&!known.Contains(MainOf(front))&&Successor(ctx,known,false)!=null;
         if(opened)return false;
-        await mouse.Quiet(450,stop);
+        await Free();
         // The title may have changed meanwhile, as after sending a form. It is still the same window.
         if(!ctx.Alive)return false;
         counted=mouse.Clicks;
-        // Windows can refuse while the operator is moving the mouse. Ask again.
-        for(int again=0;again<4&&!InFront(ctx.Window);again++){
-            Raise(ctx.Window);
-            for(int i=0;i<6&&!InFront(ctx.Window);i++)await Task.Delay(25,stop);
+        // The click may have come just after the task opened a window of its own. Return to
+        // that one. The caller then follows it like any window the task has opened.
+        if(OpenedBy(ctx,known) is var child&&child!=0){
+            await RaiseFully(child);
+            seenClicks=counted;
+            return false;
         }
+        await RaiseFully(ctx.Window);
         seenClicks=counted;
         Metrics.Milliseconds("window-returned",1);
         return InFront(ctx.Window);
+        // The operator has finished clicking, and typing in another window.
+        async Task Free(){
+            await mouse.Quiet(450,stop);
+            if(SharedKeyboard.Live is not {} keys)return;
+            await keys.Quiet(900,stop);
+            await keys.Released(stop);
+            await mouse.Quiet(450,stop);
+        }
+        // Windows can refuse while the operator is moving the mouse. Ask again.
+        async Task RaiseFully(nint window){
+            for(int again=0;again<4&&!InFront(window);again++){
+                Raise(window);
+                for(int i=0;i<6&&!InFront(window);i++)await Task.Delay(25,stop);
+            }
+        }
+    }
+    // Set by the session. The last window the task used before this one, in the same program.
+    internal Func<WindowContext,WindowContext?>? Earlier{get;set;}
+    [DllImport("user32.dll",EntryPoint="GetWindowLongW")] static extern int WindowStyle(nint hwnd,int index);
+    // The topmost new window of the same program in front of the task's window. 0 if there is none.
+    internal static nint OpenedBy(WindowContext ctx,HashSet<nint> known){
+        nint found=0;
+        EnumWindows((h,_)=>{
+            if(h==ctx.Window)return false; // Top to bottom. Everything further down is behind it.
+            if(known.Contains(h)||!IsWindowVisible(h)||IsIconic(h)||(WindowStyle(h,-16)&0xC00000)!=0xC00000||
+               GetWindowThreadProcessId(h,out uint pid)==0||pid!=ctx.Pid&&GetWindow(h,4)!=ctx.Window||IdentifyContext(h)==null)return true;
+            found=h;
+            return false;
+        },0);
+        return found;
     }
     internal Task<WindowContext> Regain(WindowContext from,HashSet<nint> known,bool ours,Point pointer)=>
         AwaitTaskOwner(()=>{

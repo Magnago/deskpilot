@@ -26,14 +26,16 @@ internal sealed class TaskForecast
     }
     // About 60 words per minute, as Human types.
     const double KeySeconds=.2,TypedWordSeconds=1.1;
-    const double WordSeconds=60/232d,ViewWords=260;
-    double expected,seen,glide;
+    const double WordSeconds=60/197d,ViewWords=260;
+    // Reading and deciding for each question the request announces.
+    const double QuestionSeconds=33;
+    double expected,seen,glide,pondering;
     readonly bool unknownAtStart;
     bool measuredExtent;
     internal int ExpectedWords=>(int)expected;
     double Unread=>Math.Max(0,expected-seen);
     // Decisions overlap the reading of the view they are based on.
-    double Ahead(int count)=>count*planning+Math.Max(0,count-1)*actionCost+unplannedTyping+
+    double Ahead(int count)=>count*planning+Math.Max(0,count-1)*actionCost+unplannedTyping+pondering+
         Unread*WordSeconds-Math.Min(count,Math.Ceiling(Unread/ViewWords))*planning;
     internal void Viewed(int words,double seconds,double? projected){
         seen+=words;
@@ -100,6 +102,9 @@ internal sealed class TaskForecast
         if(unplannedTyping==0&&int.TryParse(writing.Groups[1].Value,out int composed))
             unplannedTyping=composed*TypedWordSeconds+Math.Clamp(composed*.45,2.5,30);
         unknownAtStart=words==0&&SessionBehavior.DocumentRead(request)&&!InputRules.NoScreen(request);
+        var questions=Regex.Match(request,@"\b([1-9]\d?)\s+(?:\p{L}+\s+)?(?:questions|perguntas|questões)\b",
+            RegexOptions.IgnoreCase|RegexOptions.CultureInvariant|RegexOptions.NonBacktracking);
+        if(int.TryParse(questions.Groups[1].Value,out int asked))pondering=asked*QuestionSeconds;
         expected=words;
         InitialSeconds=deadline=Ahead(rounds);
         watch.Start();
@@ -119,6 +124,11 @@ internal sealed class TaskForecast
         "wait"=>Math.Max(.1,(action.Amount??1000)/1000d),
         _=>actionCost
     };
+    // Time for reading and deciding that only became known with the plan.
+    internal void Studying(double seconds){
+        pondering=Math.Max(0,pondering-seconds);
+        deadline=Math.Max(deadline,Elapsed)+seconds;
+    }
     internal void ReviewPending(){
         // This extra observation does not consume the still-pending action.
         deadline=Elapsed+planning;
@@ -137,9 +147,9 @@ internal sealed class TaskForecast
     internal void Plan(VisualAction[] batch,double? latency=null,double glideSeconds=0){
         double at=Elapsed;
         ObserveLatency(latency);
-        glide=batch is [{Op:"scroll"}]?glideSeconds:0;
+        glide=batch is [{Op:"scroll"},..]?glideSeconds:0;
         terminal=batch.Length>0&&batch[0].Op is "verified" or "done";
-        if(terminal)expected=seen;
+        if(terminal){expected=seen;pondering=0;}
         rounds=terminal?0:Math.Max(1,rounds-1);
         if(terminal||batch.Any(a=>a.Op is "type" or "paste"))unplannedTyping=0;
         double pending=0;

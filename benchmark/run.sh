@@ -11,7 +11,7 @@ python "$here/server.py" 8765 & server=$!; trap 'kill $server' EXIT; sleep 1
 for n in ${ROUNDS:-1}; do for s in "${ids[@]}"; do
   curl -s http://127.0.0.1:8765/clear >/dev/null
   log="$out/logs/$s-$n.log"
-  timeout 180 ./DeskPilot.Tests.exe "$s" "${opts[@]}" > "$log" 2>&1; code=$?
+  timeout 450 ./DeskPilot.Tests.exe "$s" "${opts[@]}" > "$log" 2>&1; code=$?
   echo "$n $s exit $code blank $(grep -ac '^BLANK' "$log") $(grep -a '^RESULT' "$log")" >> "$out/runs.txt"
   curl -s http://127.0.0.1:8765/log > "$out/logs/$s-$n.server.json"
   if grep -aqE '"stopCause":"(operator input|escape)"' "$log"; then echo "Stopped by the operator during $s"; exit 3; fi

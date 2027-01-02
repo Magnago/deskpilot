@@ -14,6 +14,8 @@ internal sealed partial class Workspace {
         if(Markup.Plain(text)==""){unread=true;return;}
         // The bar itself shows that a task is paused. The reason is in the history.
         if(heading=="PAUSED"){unread=true;return;}
+        // In Background mode it waits until DeskPilot is opened.
+        if(quiet||stowed){kept=(heading,text);unread=true;return;}
         bool reply=heading is "HAIKU" or "TERRA";
         try{
             var front=Desktop.Foreground();
@@ -28,6 +30,7 @@ internal sealed partial class Workspace {
     }
     void ShowNote(Cue cue){
         HideNote();
+        if(quiet||stowed)return;
         annotation??=new Callout();
         annotation.Set(cue);expiry.Start();
     }

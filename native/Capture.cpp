@@ -9,12 +9,31 @@
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <memory>
+#include <mutex>
 using namespace winrt;
 using namespace winrt::Windows::Graphics;
 using namespace winrt::Windows::Graphics::Capture;
 using namespace winrt::Windows::Graphics::DirectX;
 using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
+
+// Windows draws a border around a captured window. A program may ask to work without it.
+// 0 not asked, 1 without the border, 2 refused or not available on this version of Windows.
+std::atomic<bool> plain{false};
+std::atomic<int> border{0};
+void hide_border(GraphicsCaptureSession const& session){
+    try{
+        static std::once_flag asked;
+        std::call_once(asked,[]{
+            auto request=GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless);
+            request.wait_for(std::chrono::milliseconds(1500));
+        });
+        session.IsBorderRequired(false);
+        border=session.IsBorderRequired()?2:1;
+    }catch(...){border=2;}
+}
 
 // The same dedicated MTA thread opens, polls and releases this capture. Only
 // pixels from the requested rectangle leave the GPU. Never capture a monitor.
@@ -50,6 +69,7 @@ struct Stream {
         pool=Direct3D11CaptureFramePool::CreateFreeThreaded(device,DirectXPixelFormat::B8G8R8A8UIntNormalized,2,item.Size());
         session=pool.CreateCaptureSession(item);
         session.IsCursorCaptureEnabled(false);
+        if(plain)hide_border(session);
         session.StartCapture();
     }
     ~Stream(){
@@ -106,6 +126,8 @@ struct Stream {
         return active()?S_OK:E_ACCESSDENIED;
     }
 };
+// Applies to captures opened from now on. Returns what happened at the last one.
+extern "C" __declspec(dllexport) int PlainCapture(BOOL on) noexcept {plain=on!=FALSE;return border;}
 extern "C" __declspec(dllexport) HRESULT OpenStream(HWND hwnd,RECT bounds,DWORD pid,Stream** out) noexcept {
     *out=nullptr;
     auto hr=RoInitialize(RO_INIT_MULTITHREADED);
@@ -175,6 +197,8 @@ extern "C" __declspec(dllexport) int ReadClock(BYTE* bgra,int width,int height,R
 // Optional local reading estimate on the protected frame only. Keep the
 // recognition strings inside this call. Return per-run IDs of overlapping phrases.
 #include <functional>
+#include <vector>
+#include <cwctype>
 struct ProsePhrase { uint64_t id; int words; int overlap; };
 extern "C" __declspec(dllexport) int CountProsePhrases(BYTE* bgra,int width,int height,uint64_t salt,
                                                ProsePhrase* output,int capacity) noexcept {
@@ -209,6 +233,59 @@ extern "C" __declspec(dllexport) int CountProsePhrases(BYTE* bgra,int width,int 
                     output[count++]={std::hash<std::wstring>{}(phrase),5,used==5?0:4};
                     if(count==capacity)break;
                 }
+                if(count==capacity)break;
+            }
+        }
+    }catch(...){count=-1;}
+    RoUninitialize();
+    return count;
+}
+
+// Optional local reading estimate for pages that are not one long text. Reports where
+// each line is, and IDs of overlapping three-word runs in it, so that short labels and
+// answer choices count too. The recognition strings never leave this call.
+struct ScreenRun { uint64_t id; int line; int words; int top; int bottom; int asks; };
+extern "C" __declspec(dllexport) int ReadScreenLines(BYTE* bgra,int width,int height,uint64_t salt,
+                                               ScreenRun* output,int capacity) noexcept {
+    if(!output||!bgra||width<=0||height<=0||width>4096||height>4096||capacity<=0||capacity>4096)return -1;
+    if(FAILED(RoInitialize(RO_INIT_MULTITHREADED)))return -1;
+    int count=-1;
+    try{
+        using namespace winrt::Windows::Graphics::Imaging;
+        using namespace winrt::Windows::Media::Ocr;
+        using winrt::Windows::Security::Cryptography::CryptographicBuffer;
+        if(auto engine=OcrEngine::TryCreateFromUserProfileLanguages()){
+            auto buffer=CryptographicBuffer::CreateFromByteArray(array_view<uint8_t const>(bgra,bgra+4*width*height));
+            auto image=SoftwareBitmap::CreateCopyFromBuffer(buffer,BitmapPixelFormat::Bgra8,width,height,BitmapAlphaMode::Ignore);
+            auto result=engine.RecognizeAsync(image).get();
+            count=0;
+            const auto prefix=std::to_wstring(salt);
+            int number=0;
+            for(auto const& line:result.Lines()){
+                std::vector<std::wstring> words;
+                float top=float(height),bottom=0;
+                bool asks=false;
+                for(auto const& word:line.Words()){
+                    std::wstring plain;
+                    for(wchar_t c:std::wstring_view(word.Text())){
+                        if(c==L'?'||c==L'\uff1f')asks=true;
+                        if(iswalnum(c)||c>=0x3040)plain+=towlower(c);
+                    }
+                    // A radio button or a checkbox is often read as one stray letter,
+                    // and as another one after it is marked.
+                    if(plain.empty()||plain.size()==1&&words.empty()&&!iswdigit(plain[0]))continue;
+                    words.push_back(std::move(plain));
+                    auto box=word.BoundingRect();
+                    top=(std::min)(top,box.Y);bottom=(std::max)(bottom,box.Y+box.Height);
+                }
+                if(words.empty())continue;
+                const int runs=words.size()<=3?1:int(words.size())-2;
+                for(int i=0;i<runs&&count<capacity;i++){
+                    std::wstring phrase=prefix;
+                    for(size_t k=i;k<words.size()&&k<size_t(i)+3;k++){phrase+=L'\x1f';phrase+=words[k];}
+                    output[count++]={std::hash<std::wstring>{}(phrase),number,int(words.size()),int(top),int(bottom),asks};
+                }
+                number++;
                 if(count==capacity)break;
             }
         }

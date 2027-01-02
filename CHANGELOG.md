@@ -2,6 +2,44 @@
 
 Development notes, newest first. Older entries describe the app as it was then, and mention builds and reports that are not in this repository.
 
+## 8.10.0 preview 129 | Human tells a long text from questions
+
+Human mode now looks at each page to decide how to read it. A long text is read from top to bottom while the page moves up in small steps. Questions are read and answered one at a time. A page with both changes from one to the other where the questions start. The request no longer has to say which it is: "Explain this page" or "Complete this activity" is enough. Lookups, forms that bring their own values and short pages keep their own pace.
+
+The slow reading scroll existed before, but the reading timer understood only a bare plan with a single step. Haiku often writes a sentence before its commands or plans a second look after the scroll, so the page stood still for over a minute and then moved most of a screen at once. Robot is unchanged.
+
+Live with Haiku Medium on the final code, one run each: on a page with a 400-word text and two questions, asked only to "complete this activity", Human read the text, 65 seconds of it while scrolling, answered both questions in order and was right, in 166 seconds. It read a 700-word article to the end, 93 seconds of it while scrolling, and answered correctly in 213 seconds. An earlier build skimmed the text above the questions in 12 seconds, which is fixed. Questions are still recognized by their question mark. Terra and Robot were not run live on this version, and nothing was compared with volunteers.
+
+## 8.10.0 preview 128 | Human answers from the top down
+
+In Human mode, a request to answer questions is now worked through in page order. The model is told to take the questions from the top, scroll a little at a time and submit last. A plan that jumps to the end, scrolls on or answers a lower question while an earlier one is open is sent back once for that question, at most four times in a request, and nothing is clicked. DeskPilot never reorders a plan itself. Requests that give their own order are left alone. It recognizes a question by its question mark, so for others only the instruction applies. Robot is unchanged.
+
+Live with Haiku Medium, one run each: Human answered the four questions in order, all correct, in 189 seconds, and read a 700-word article to the end in 216 seconds. On the 2,800-word test article it was still reading correctly when the 7-minute test limit stopped it; at this pace the whole page takes about a quarter of an hour. Robot completed the questions, the long form and that long article in 14, 24 and 28 seconds. Terra was not tested.
+
+## 8.10.0 preview 127 | Human reads each question
+
+Human looked at most pages for a few seconds, however much text they had, and that look mostly overlapped the model's own thinking time. Short lines such as answer choices were not counted at all, and requests with words such as "submit" had no reading time. Several answers planned together were clicked within a second of each other.
+
+Human now counts the words of each new page on the computer, including short lines, and reads them in the order the task uses them: the text and the first question, a moment to decide, the click, then the next question. Text already read is not read again after scrolling. A worded answer is thought out before typing. The pointer rests meanwhile, and the bar says Reading or Thinking. Only salted numbers that stand for the text are kept, and only for the current request.
+
+- **Questions, reviews, instructions and documents:** about 200 words per minute, then time to decide, longer for longer questions. Documents were read at 238 before.
+- **Forms and calculations:** skimmed at 450, at most 20 seconds a page.
+- **Searches and lookups:** about a quarter of the words, at most 12 seconds a page.
+
+Reading rates come from Brysbaert's 2019 review of 190 studies (238 words per minute for nonfiction, usually 175 to 300), Carver's rates for careful reading and skimming quoted there (200 and 450), and Nielsen's 2008 estimate that visitors read 20 to 28% of a web page. The time to decide is fitted so that a question with four choices, 37 words in all, takes about 33 seconds in simulation before the click, within the 30 to 45 seconds Kennette and McGuckin expected of college students in online tests. Shorter questions take less. Nothing was compared with volunteers. Robot is unchanged. Live with Haiku Medium, the final build answered a short text with four questions correctly in 203 seconds, with a pause before each answer, and sent a long form in 65 seconds. Four other everyday tasks passed on the build just before it. In the last run the model went to the bottom of the page first and answered the first question last. Robot was not run live on this build.
+
+## 8.10.0 preview 126 | Background mode
+
+A new **Background mode** switch in Settings works with both Human and Robot. During a task DeskPilot puts away its bar, answers, guides and taskbar button, and asks Windows to capture without the yellow border. Nothing appears when the task ends either. The icon by the clock always stays, usually under the hidden icons, and opens the bar with the last answer. Opening it during a task, or pressing F8, pauses the task; Esc still stops it. The pointer, the typing and the apps being used stay on screen. It is off by default.
+
+Human now shares the mouse, as Robot does. Moving the mouse or clicking elsewhere no longer pauses it. Movement waits during a click, scroll or drag, and clicks wait while a text is typed. The small drift of the resting pointer stops as soon as somebody uses the mouse.
+
+Typing no longer pauses a task in either mode. While the window DeskPilot uses is in front, the operator's keys are held back, so they cannot end up in the page or between typed letters. In another window they clicked on they work as usual, and DeskPilot returns after a short pause in the typing. Esc stops the task and F8 pauses it. DeskPilot looks only at which key goes down or up, and stores and sends nothing. If Windows refuses this, typing pauses the task as before.
+
+A click in another program just after the task opened a pop-up window no longer hides that window behind the page. When the task closes a window and another program comes to the front, DeskPilot goes back to the page it came from.
+
+Live with Haiku Medium: with a simulated person moving the mouse, clicking and typing in another program, Human and Robot each completed the pop-up task 4 of 4 times, and Human completed the six everyday tasks. Robot completed the same six in 81 seconds without interference (84 in preview 125, with Terra). Every letter meant for the other program arrived and none reached the page. While Human types, clicks elsewhere are held back, so some need a second try.
+
 ## 8.10.0 preview 125 | Human slows down
 
 Since preview 109 the reading pace only applied to requests that ask to read a document. Every other Human task, such as finding a fact or filling in a form, gave each page a short glance that mostly overlapped the model's own thinking time. Typing ran at roughly 50 to 100 words per minute and most clicks followed the pointer within a tenth of a second.

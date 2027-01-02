@@ -180,6 +180,15 @@ internal sealed class VideoFeed:IAsyncDisposable
     static extern int OpenStream(nint hwnd,Box rect,uint pid,out nint stream);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory|DllImportSearchPath.System32)]
     [DllImport("DeskCapture.dll",ExactSpelling=true)]
+    static extern int PlainCapture(bool on);
+    // True when Windows refused to capture without its border in Background mode.
+    internal static bool BorderKept{get{try{return PlainCapture(false)==2;}catch(Exception e)when(e is DllNotFoundException or EntryPointNotFoundException){return true;}}}
+    static int Open(nint hwnd,Rectangle bounds,uint pid,out nint stream){
+        PlainCapture(Background.Active);
+        return OpenStream(hwnd,new(bounds),pid,out stream);
+    }
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory|DllImportSearchPath.System32)]
+    [DllImport("DeskCapture.dll",ExactSpelling=true)]
     static extern int ReadStream(nint stream,Box rect,nint pixels,int stride,int w,int h,out long timestamp);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory|DllImportSearchPath.System32)]
     [DllImport("DeskCapture.dll",ExactSpelling=true)]
@@ -224,7 +233,7 @@ internal sealed class VideoFeed:IAsyncDisposable
         nint stream=0;
         try{
             long start=Now;
-            if(OpenStream(ctx.Window,new(bounds),ctx.Pid,out stream)<0||stream==0)return null;
+            if(Open(ctx.Window,bounds,ctx.Pid,out stream)<0||stream==0)return null;
             // Align the compositor's visible rectangle to the full PrintWindow
             // canvas. Scaling the omitted resize border shifts text and targets.
             var visible=Frame.VisibleDocument(ctx.Window,bounds);
@@ -316,7 +325,7 @@ internal sealed class VideoFeed:IAsyncDisposable
                     continue;
                 }
                 if(stream==0){
-                    int status=OpenStream(hwnd,new(scope.Window),pid,out stream);
+                    int status=Open(hwnd,scope.Window,pid,out stream);
                     if(status<0)Marshal.ThrowExceptionForHR(status);
                     var size=scope.Area.Size;
                     double k=Math.Min(1,Math.Min(1280d/size.Width,920d/size.Height));

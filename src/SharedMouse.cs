@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace DeskPilot;
 
-// Robot and the operator use one mouse. The operator keeps it between steps. During a
+// DeskPilot and the operator use one mouse. The operator keeps it between steps. During a
 // click, scroll or drag their movement waits for a moment, so that it lands exactly.
 // Only positions and button changes are looked at. Nothing is stored or sent.
 internal sealed class SharedMouse:IDisposable
@@ -22,6 +22,8 @@ internal sealed class SharedMouse:IDisposable
     internal static nuint Simulated;
     static SharedMouse? live;
     internal static SharedMouse? Live=>Volatile.Read(ref live);
+    // Clicks that always get through, such as those on the hidden icons in Background mode.
+    internal Func<Point,bool>? Passes;
     // Where DeskPilot left the pointer. While it holds the mouse this is the real position.
     internal static Point At=>Live is {} shared?shared.Position:Cursor.Position;
 
@@ -36,6 +38,7 @@ internal sealed class SharedMouse:IDisposable
     Rectangle button;
     Action? pressed;
     int holds,stills,down,swallowed,clicks;
+    bool passing;
     long since,used=long.MinValue/2,clicked=long.MinValue/2;
 
     internal SharedMouse(Action? pressed=null,Func<long>? clock=null,Func<Point>? cursor=null,Action<Point>? place=null,Func<bool>? pressedNow=null){
@@ -82,14 +85,14 @@ internal sealed class SharedMouse:IDisposable
                 // While a step borrows the pointer, the operator is still aiming from where it was.
                 bool own=button.Contains(held&&stills>0?rest:at);
                 if(own)notify=pressed;
-                keep=own||held;
+                keep=own||held&&Passes?.Invoke(at)!=true;
                 if(keep)swallowed|=press;
-                else{down|=press;clicked=now;clicks++;}
+                else{down|=press;clicked=now;clicks++;passing|=held;}
             }else if(release!=0){
                 // A press that went through always gets its release.
                 keep=(swallowed&release)!=0;
                 swallowed&=~release;
-                if(!keep){down&=~release;clicked=now;}
+                if(!keep){down&=~release;clicked=now;passing&=down!=0;}
             }else keep=held&&(message!=0x200||stills>0);
         }
         notify?.Invoke();
@@ -97,7 +100,18 @@ internal sealed class SharedMouse:IDisposable
     }
     internal Point Position{get{lock(gate)return stills>0?cursor():home;}}
     // Buttons matter to a step only while the mouse is held for it.
-    internal bool Holding{get{lock(gate)return holds>0;}}
+    internal bool Holding{get{lock(gate)return holds>0&&!passing;}}
+    // A step at a human pace can take longer than a hold lasts. Every check it passes starts
+    // the time again. A hold that has already ended stays ended.
+    internal void Renew(){lock(gate)if(holds>0&&clock()-since<Longest)since=clock();}
+    // Moves a resting pointer a little, unless somebody has used the mouse.
+    internal bool Drift(Point to){
+        lock(gate){
+            if(holds>0||clock()-used<1500||cursor()!=home)return false;
+            place(to);home=to;
+            return true;
+        }
+    }
     internal int Clicks{get{lock(gate)return clicks;}}
     // The status badge lets clicks through to the page. Only the operator's own click on it counts.
     internal void Button(Rectangle bounds){lock(gate)button=bounds;}

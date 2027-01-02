@@ -17,7 +17,7 @@ static class Sites {
     static bool Own(nint h,Process p)=>!p.HasExited&&GetWindowThreadProcessId(h,out uint pid)!=0&&p.Id==pid;
     static Provider Model=>Option("model","terra")=="haiku"?Provider.Subscription:Provider.TerraFast;
     static readonly string dir=Path.Combine(Path.GetTempPath(),"PilotSites-"+Guid.NewGuid().ToString("N"));
-    static readonly CancellationTokenSource limit=new(TimeSpan.FromSeconds(260));
+    static readonly CancellationTokenSource limit=new(TimeSpan.FromSeconds(Environment.GetCommandLineArgs().Contains("--human")?440:260));
     static readonly string[] blocked=["buy","checkout","place order","add to cart","add to bag","pay","sign in","log in","subscribe","register","book"];
     static Process browser=null!;
     static WindowContext target=null!;
@@ -82,8 +82,9 @@ static class Sites {
         var record=Field<RichTextBox>("log");
         if(Model==Provider.Subscription)Field<FlightPicker>("provider").SelectedIndex=1;
         Press(Text("Settings"));
-        Press(Text("Robot"));
-        Is(view.SelectedPace==Pace.Robot,"Robot can be chosen in Settings");
+        bool human=Environment.GetCommandLineArgs().Contains("--human");
+        Press(Text(human?"Human":"Robot"));
+        Is(view.SelectedPace==(human?Pace.Humanized:Pace.Robot),(human?"Human":"Robot")+" can be chosen in Settings");
         void Limit(){typeof(Workspace).GetField("chat",any)!.SetValue(view,new VisionSession(view.Mode){StudyAllows=(a,f)=>Permit(a,f,site)});}
         // An empty mouse event lets this program take the front, as a click by a person would.
         async Task Raise(nint h){for(int i=0;i<10&&!Desktop.InFront(h);i++){mouse_event(1,0,0,0,0);Desktop.SetForegroundWindow(h);await Task.Delay(60);}}
@@ -117,6 +118,48 @@ static class Sites {
             Is(data.ValueKind==JsonValueKind.Object&&data.GetProperty("people").GetString()=="5"&&data.GetProperty("session").GetString()=="morning","the change was applied");
             Is(data.ValueKind==JsonValueKind.Object&&data.GetProperty("first").GetString()=="Maya"&&data.GetProperty("postal").GetString()=="B3H 1A1"&&data.GetProperty("lunch").GetString()=="vegetarian","the rest of the original request was kept");
             Console.WriteLine("APP LOG "+record.Text.Replace("\n"," | "));
+            return failed==0;
+        }
+        if(Environment.GetCommandLineArgs().Contains("--background")){
+            // Nothing of DeskPilot may show, from the start until its icon is used.
+            var toggle=Field<CheckBox>("background");toggle.Checked=true;
+            var icon=Field<NotifyIcon>("tray");
+            Is(icon.Visible,"the icon is there once Background mode is on");
+            string Seen()=>string.Join(", ",Desktop.OpenWindows().Where(h=>{GetWindowThreadProcessId(h,out uint p);return p==Environment.ProcessId&&h!=GetConsoleWindow();}).Select(h=>{var r=Frame.Rect(h);return Title(h)+" "+r;}));
+            async Task Quietly(int seconds,Func<bool> done,string what){
+                var seen=new HashSet<string>();
+                await Until(()=>!view.Visible,8);
+                await Until(()=>{var s=Seen();if(s!="")seen.Add(s);return done();},seconds);
+                Is(seen.Count==0&&!view.Visible,what+(seen.Count>0?": "+string.Join(" | ",seen.Take(4)):""));
+            }
+            async Task Icon(string when){
+                string? trouble=null;
+                for(int i=0;i<3;i++){trouble=await Task.Run(HiddenIcon);if(trouble==null)break;Console.WriteLine("TRAY "+trouble);await Task.Delay(700);}
+                Is(trouble==null,"the icon is found under the hidden icons and clicked "+when);
+            }
+            await Focus();Limit();box.Text=site.goal;Press(send);
+            using var calm=new CancellationTokenSource();var busy=Task.CompletedTask;
+            if(Environment.GetCommandLineArgs().Contains("--busy")){await Until(()=>!view.Visible,8);busy=Busy(calm.Token);}
+            await Quietly(25,()=>record.Text.Contains("type 4 chars")||record.Text.Contains("type 7 chars"),"no window while it starts");
+            Is(SharedMouse.Live!=null&&SharedKeyboard.Live!=null&&Background.Active,"the mouse and keyboard stay with the operator");
+            calm.Cancel();await busy;
+            await Icon("during the task");
+            Is(await Until(()=>status.Text=="Paused"&&view.Visible&&view.Opacity>.5,12),"opening it pauses the task and shows the bar");
+            Press(pause);
+            using var rest=new CancellationTokenSource();
+            if(Environment.GetCommandLineArgs().Contains("--busy")){await Until(()=>!view.Visible,8);busy=Busy(rest.Token);}
+            await Quietly(human?170:90,()=>status.Text is "Ready for a follow-up" or "Session ended","no window while it works");
+            await Quietly(3,()=>false,"no window or answer after it finishes");
+            rest.Cancel();await busy;
+            Is(icon.Visible&&view.Stowed,"only the icon is left");
+            Is(!record.Text.Contains("kept the border"),"Windows allowed capture without its border");
+            Is(await Posts()==1,"the form was sent exactly once");
+            await Icon("after the task");await Task.Delay(900);
+            Is(view.Visible&&view.Opacity>.5&&Field<AnswerCard>("answer")?.Showing==true,"the icon opens the bar with the answer");
+            Is(Desktop.InFront(view.Handle)&&box.Focused,"the bar is ready for typing"+(Desktop.InFront(view.Handle)?"":": "+Title(Desktop.Front())+" is in front"));
+            var sentNow=JsonDocument.Parse(await web.GetStringAsync("http://127.0.0.1:8765/log")).RootElement;
+            Console.WriteLine("APP SERVER "+sentNow);
+            Console.WriteLine("APP LOG "+record.Text.Replace("\n"," | ")[^Math.Min(1500,record.Text.Length)..]);
             return failed==0;
         }
         // 1. Start, pause with F8, resume.
@@ -153,15 +196,57 @@ static class Sites {
         Console.WriteLine("APP LAST "+record.Text.Replace("\n"," | ")[^Math.Min(700,record.Text.Length)..]);
         return failed==0;
     }
+    [DllImport("kernel32.dll")] static extern nint GetConsoleWindow();
     [DllImport("user32.dll")] static extern void mouse_event(uint flags,int x,int y,uint data,nuint extra);
     [DllImport("user32.dll")] static extern nint WindowFromPoint(Point p);
     [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] static extern long GetWindowLongPtr(nint h,int index);
+    // Opens the hidden icons and clicks DeskPilot's, with the mouse, as a person would.
+    static string? HiddenIcon(){
+        const nuint tag=0x4450;
+        SharedMouse.Simulated=tag;
+        var screen=SystemInformation.VirtualScreen;
+        bool Press(AutomationElement el){
+            var r=el.Current.BoundingRectangle;
+            if(r.IsEmpty)return false;
+            var goal=new Point((int)(r.X+r.Width/2),(int)(r.Y+r.Height/2));
+            // Movement waits during a step, so keep trying for a moment.
+            for(int i=0;i<300;i++){
+                mouse_event(0x8000|0x4000|1,Desktop.AbsoluteCoordinate(goal.X,screen.Left,screen.Width),Desktop.AbsoluteCoordinate(goal.Y,screen.Top,screen.Height),0,tag);
+                Thread.Sleep(15);
+                var p=Cursor.Position;
+                if(Math.Abs(p.X-goal.X)>2||Math.Abs(p.Y-goal.Y)>2)continue;
+                if(!Background.OnTray(p))return false;
+                mouse_event(2,0,0,0,tag);Thread.Sleep(45);mouse_event(4,0,0,0,tag);
+                return true;
+            }
+            return false;
+        }
+        AutomationElement? Child(string type)=>AutomationElement.RootElement.FindFirst(TreeScope.Children,new PropertyCondition(AutomationElement.ClassNameProperty,type));
+        AutomationElement? Mine(AutomationElement? area)=>area?.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.AutomationIdProperty,"NotifyItemIcon"))
+            .Cast<AutomationElement>().FirstOrDefault(e=>e.Current.Name.Trim()=="DeskPilot");
+        try{
+            var bar=Child("Shell_TrayWnd");
+            if(Mine(bar)!=null)return "the icon is on the taskbar itself";
+            var arrow=bar?.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.AutomationIdProperty,"SystemTrayIcon"))
+                .Cast<AutomationElement>().FirstOrDefault(e=>e.Current.ClassName=="SystemTray.NormalButton");
+            if(arrow==null||!Press(arrow))return "could not open the hidden icons";
+            for(int i=0;i<30;i++){
+                Thread.Sleep(100);
+                if(Mine(Child("TopLevelWindowForOverflowXamlIsland")) is not {} found||found.Current.BoundingRectangle.IsEmpty)continue;
+                // Somebody looking for the right icon takes about a second.
+                Thread.Sleep(900);
+                return Press(found)?null:"could not click the icon";
+            }
+            return "the icon is not under the hidden icons";
+        }catch(Exception e)when(e is ElementNotAvailableException or COMException or InvalidOperationException or Reobserve){return e.GetType().Name;}
+    }
     // Another program that somebody keeps using during the task. It counts the clicks it receives.
     static int Decoy(string[] at){
-        int clicks=0;
+        int clicks=0,letters=0;
         using var form=new Form{Text="Decoy",FormBorderStyle=FormBorderStyle.FixedToolWindow,StartPosition=FormStartPosition.Manual,
             Bounds=new(int.Parse(at[1]),int.Parse(at[2]),220,160),BackColor=Color.Khaki};
-        form.MouseDown+=(_,_)=>{form.Text="Decoy "+ ++clicks;Console.WriteLine("DECOY "+clicks);};
+        form.MouseDown+=(_,_)=>{clicks++;form.Text="Decoy "+clicks+" letters "+letters;Console.WriteLine("DECOY "+clicks);};
+        form.KeyPress+=(_,e)=>{if(e.KeyChar=='h')Console.WriteLine("DECOY letters "+ ++letters);form.Text="Decoy "+clicks+" letters "+letters;};
         Application.Run(form);
         return 0;
     }
@@ -175,7 +260,8 @@ static class Sites {
         var start=new ProcessStartInfo(Environment.ProcessPath!){UseShellExecute=false,RedirectStandardOutput=true};
         foreach(var x in new[]{"--decoy",spot.X.ToString(),spot.Y.ToString()})start.ArgumentList.Add(x);
         using var other=Process.Start(start)!;
-        var random=new Random(7);int sent=0,missed=0,moves=0;double angle=0;
+        var random=new Random(7);int sent=0,missed=0,moves=0,typed=0,held=0;double angle=0;long stray=Environment.TickCount64+1500;
+        async Task Letter(byte k){keybd_event(k,0,0,tag);await Task.Delay(35);keybd_event(k,0,2,tag);}
         try{
             await Task.Delay(1200,stop);Desktop.SetForegroundWindow(target.Window);
             long next=Environment.TickCount64+3500;
@@ -183,6 +269,11 @@ static class Sites {
                 await Task.Delay(12,stop);
                 angle+=(random.NextDouble()-.5)*.9;
                 mouse_event(1,(int)(9*Math.Cos(angle)),(int)(9*Math.Sin(angle)),0,tag);moves++;
+                // Letters somebody types without noticing that DeskPilot's window is in front.
+                if(Environment.TickCount64>=stray&&Desktop.InFront(target.Window)){
+                    stray=Environment.TickCount64+random.Next(250,900);
+                    await Letter(0x51);held++;
+                }
                 if(Environment.TickCount64<next)continue;
                 next=Environment.TickCount64+3500;
                 var goal=new Point(spot.X+110,spot.Y+90);
@@ -193,7 +284,10 @@ static class Sites {
                         // Never click anything that is not ours.
                         GetWindowThreadProcessId(WindowFromPoint(p),out uint under);
                         if(under!=other.Id){missed++;break;}
-                        mouse_event(2,0,0,0,tag);await Task.Delay(45);mouse_event(4,0,0,0,tag);sent++;break;}
+                        mouse_event(2,0,0,0,tag);await Task.Delay(45);mouse_event(4,0,0,0,tag);sent++;
+                        // Every other time they also write something in the other program.
+                        if(sent%2==0){await Task.Delay(120);for(int k=0;k<5;k++){if(Desktop.InFront(target.Window))break;await Letter(0x48);typed++;await Task.Delay(70);}}
+                        break;}
                     var to=new Point(p.X+Math.Clamp(dx,-70,70),p.Y+Math.Clamp(dy,-70,70));
                     mouse_event(0x8000|0x4000|1,Desktop.AbsoluteCoordinate(to.X,screen.Left,screen.Width),Desktop.AbsoluteCoordinate(to.Y,screen.Top,screen.Height),0,tag);await Task.Delay(10);
                 }
@@ -201,14 +295,14 @@ static class Sites {
         }catch(OperationCanceledException){}
         finally{
             var title=Title(other.MainWindowHandle);
-            Console.WriteLine($"BUSY moves {moves} clicks sent {sent} not reachable {missed} other program got {title}");
+            Console.WriteLine($"BUSY moves {moves} clicks sent {sent} not reachable {missed} letters for it {typed}, letters over the task {held} other program got {title}");
             if(!other.HasExited)other.Kill();
         }
     }
     static async Task<bool> Exercise(Workspace view,Site site){
         bool human=Environment.GetCommandLineArgs().Contains("--human");
-        if(human&&Environment.GetCommandLineArgs().Any(a=>a is "app" or "--busy" or "--launch"))
-            throw new ArgumentException("--human is for ordinary site and lab tasks only.");
+        if(human&&Environment.GetCommandLineArgs().Any(a=>a is "--launch"))
+            throw new ArgumentException("--human cannot be combined with --launch.");
         var pace=human?Pace.Humanized:Pace.Robot;
         if(Environment.GetCommandLineArgs().Contains("app"))return await AppWindow(view,site);
         view.Hide();
@@ -240,7 +334,7 @@ static class Sites {
         for(int z=int.Parse(Option("zoom","0"));z!=0;z-=Math.Sign(z)){SendKeys.SendWait(z>0?"^{+}":"^-");await Task.Delay(120);}
         using var session=new VisionSession(Model){StudyWindow=site.host=="127.0.0.1"?0:target.Window,StudyAllows=(a,f)=>Permit(a,f,site)};
         using var life=CancellationTokenSource.CreateLinkedTokenSource(limit.Token);
-        life.CancelAfter(TimeSpan.FromSeconds(180));
+        life.CancelAfter(TimeSpan.FromSeconds(human?420:180));
         string answer="",stopCause="",error="";
         var watch=new TakeoverWatch(life);
         var log=new List<string>();
@@ -249,7 +343,8 @@ static class Sites {
         using var quiet=new CancellationTokenSource();Task busy=Task.CompletedTask;
         var timer=Stopwatch.StartNew();
         try{
-            await watch.Start(shareMouse:!human);
+            await watch.Start(shareMouse:true);
+            Background.Active=Environment.GetCommandLineArgs().Contains("--background");
             if(Environment.GetCommandLineArgs().Contains("--busy"))busy=Busy(quiet.Token);
             if(Environment.GetCommandLineArgs().Contains("--launch")){
                 // Open a program while somebody uses the mouse. Close it only if it was not open before.

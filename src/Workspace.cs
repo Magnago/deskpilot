@@ -123,7 +123,7 @@ internal sealed partial class Workspace:Form
         if(m.Msg==0x312){
             if(m.WParam==55)manual?.TrySetResult(Desktop.Foreground());
             if(m.WParam==52)StopWork();
-            if(m.WParam==54)PauseWork();
+            if(m.WParam==54){if(quiet||stowed)Reveal();else PauseWork();}
 
         }
         base.WndProc(ref m);
@@ -201,7 +201,7 @@ internal sealed partial class Workspace:Form
         if(forecast!=null)Entry("ACTIVITY",$"Auto estimate / {(resume?"resuming":"starting")} · {forecast.Caption} · natural pace");
         send.AccessibleName="Redirect";hints.SetToolTip(send,"Redirect");
         input.Hint="Type a new direction…";
-        video.Enabled=duration.Enabled=chrome.Enabled=inference.Enabled=provider.Enabled=modePicker.Enabled=draftCorrections.Enabled=cues.Enabled=autoMode.Enabled=autoContext.Enabled=false;
+        video.Enabled=duration.Enabled=chrome.Enabled=inference.Enabled=provider.Enabled=modePicker.Enabled=draftCorrections.Enabled=cues.Enabled=autoMode.Enabled=autoContext.Enabled=background.Enabled=false;
         close.Enabled=true;close.Text="Stop   Esc";
         var takeover=autoMode.Checked?new TakeoverWatch(cancel):null;
         bool yielded=false,began=false,reported=false;
@@ -212,14 +212,20 @@ internal sealed partial class Workspace:Form
                     // The release of the key that submitted this request belongs to
                     // the operator. Arm before any application or pointer control.
                     while(Desktop.SubmitHeld())await Task.Delay(10,cancel.Token);
-                    await takeover.Start(SelectedPace==Pace.Robot,()=>{
+                    await takeover.Start(true,()=>{
                         try{BeginInvoke(()=>PauseWork());}catch(InvalidOperationException){/* Closing. */}
                     });
                     cancel.Token.ThrowIfCancellationRequested();
                 }
+                if(quiet){
+                    // The bar keeps the keyboard until the key that sent the request is up.
+                    while(Desktop.SubmitHeld())await Task.Delay(10,cancel.Token);
+                    Stow();
+                    Background.Active=stowed;
+                }
                 began=externalActive=true;
                 void Progress(string msg){Entry("ACTIVITY",msg);Status(msg);}
-                reply=await chat.Run(request,focus,resume,autoMode.Checked,reuseCurrent,cues.Checked,
+                reply=await chat.Run(request,focus,resume,autoMode.Checked,reuseCurrent,cues.Checked&&!quiet,
                     SelectedPace,(VideoMode)video.SelectedIndex,Handle,Progress,ShowNote,cancel.Token,draftCorrections:DraftCorrections,forecast:forecast,steer:steer);
             }
             leaveVisible=chat.ShowTarget;
@@ -247,7 +253,8 @@ internal sealed partial class Workspace:Form
         finally{
             Desktop.UnregisterHotKey(Handle,52);
             if(hotkey)Desktop.UnregisterHotKey(Handle,54);
-            running=null;externalActive=false;
+            if(Background.Active&&VideoFeed.BorderKept)Entry("ACTIVITY","Windows kept the border around the captured window.");
+            running=null;externalActive=Background.Active=false;
             if(forecast!=null){
                 forecast.Pause();
                 Entry("ACTIVITY",forecast.Summary);
@@ -269,7 +276,7 @@ internal sealed partial class Workspace:Form
             close.Text="End session";close.Enabled=true;
             provider.Enabled=chat==null;
             inference.Enabled=provider.Enabled&&provider.SelectedIndex==0;
-            video.Enabled=duration.Enabled=input.Enabled=send.Enabled=modePicker.Enabled=cues.Enabled=autoMode.Enabled=autoContext.Enabled=true;
+            video.Enabled=duration.Enabled=input.Enabled=send.Enabled=modePicker.Enabled=cues.Enabled=autoMode.Enabled=autoContext.Enabled=background.Enabled=true;
             chrome.Enabled=!autoContext.Checked;
             draftCorrections.Enabled=AutoEstimate;
             // Never activate the desk or replay a queued redirect over a
@@ -279,6 +286,7 @@ internal sealed partial class Workspace:Form
             bool keepTarget=yielded||(!reset&&leaveVisible!=0&&Desktop.InFront(leaveVisible));
             EndRun();
             if(quit)BeginInvoke(Close);
+            else if(stowed)ActiveControl=input; // Nothing appears until it is opened.
             else if(!keepTarget){Front();input.Focus();}
             else if(!yielded)ActiveControl=input;
             if(paused&&redirect&&!quit)BeginInvoke(async()=>{if(paused&&redirect)await Submit();});

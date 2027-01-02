@@ -515,6 +515,16 @@ internal sealed partial class Desktop
             // Start only once movement and device feedback have completed.
             if(human!=null&&hit!=null)arrived=Environment.TickCount64;
         }
+        using var mouse=new SharedMouse.Hold();
+        bool moved=false;
+        async Task Borrow(){
+            // A menu that opens on hover needs the pointer to stay.
+            await mouse.Take(stop,giveBack:a.Op!="move");
+            // The operator may have taken the pointer away after an early approach.
+            moved=SharedMouse.At!=startPoint;
+            await Back(ctx);
+        }
+        if(!verifyFirst)await Borrow();
         await Task.WhenAll(verifyFirst?Task.CompletedTask:TravelToTarget(),verify,hit is null?Task.CompletedTask:hit);
         var actual=await verify;
         if(!Stable(reference,actual,a)){
@@ -541,14 +551,9 @@ internal sealed partial class Desktop
             }
             if(!pane)throw new Reobserve("Target moved. Remaining commands discarded.");
         }
-        using var mouse=new SharedMouse.Hold();
         if(verifyFirst){
             Guard(h);CheckPointer(startPoint);
-            if(policy.Instant){
-                // A menu that opens on hover needs the pointer to stay.
-                await mouse.Take(stop,giveBack:a.Op!="move");
-                await Back(ctx);
-            }
+            await Borrow();
             await TravelToTarget();
         }
         if(a.Op=="move"){
@@ -582,7 +587,7 @@ internal sealed partial class Desktop
             throw new Reobserve("Control identity changed at landing.");
         if(human!=null&&landed!=null&&hit!=null&&a.Op is "click" or "rightClick" or "doubleClick"){
             var expected=await hit;
-            arrived=VerifiedLanding(expected,landed)?prior?.ArrivalFor(ctx,startPoint,p,expected)??arrived:null;
+            arrived=VerifiedLanding(expected,landed)?(moved?null:prior?.ArrivalFor(ctx,startPoint,p,expected))??arrived:null;
         }
         async Task Confirm(){
             transfer?.RequireField(ctx,landed);

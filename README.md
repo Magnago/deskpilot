@@ -25,7 +25,7 @@ DeskPilot looks at the window you choose, decides the next step with an AI model
 
 - **Works on what you see.** No browser extension, page scripts or per-site setup.
 - **Checks its own work.** It looks again after acting, and tells you when it could not confirm a result.
-- **You stay in charge.** In Robot mode you can keep using the mouse while it works. Click its bar, type a change, and it carries on with it. Press <kbd>Esc</kbd> and it stops.
+- **You stay in charge.** You can keep using the mouse while it works. Click its bar, type a change, and it carries on with it. Press <kbd>Esc</kbd> and it stops.
 - **Bring your own model.** Use Codex with a ChatGPT account, Claude Code, or an Anthropic API key.
 - **Small and native.** C# and a little C++, with no third-party NuGet packages.
 
@@ -64,7 +64,7 @@ dotnet run --project src -c Release
 
 1. Open the window you want help with, such as a page in Chrome.
 2. Click the DeskPilot bar and type a request, for example: *"Find the population of Halifax on this page and give me the link."*
-3. Press <kbd>Enter</kbd>. In Robot mode the mouse stays yours, apart from a short moment at each click. If one of your clicks falls in that moment, click again. Typing on the keyboard pauses the task.
+3. Press <kbd>Enter</kbd>. The mouse stays yours, apart from a short moment at each click. Clicks also wait while it types a text. If one of your clicks falls in such a moment, click again. Typing does not stop the task either: your keys are held back while the window DeskPilot uses is in front, and work as usual in another window you clicked on. DeskPilot returns after a short pause in your typing.
 4. To change something halfway, click DeskPilot, type the change and press <kbd>Enter</kbd>. It keeps the finished steps and continues.
 
 | Key | Action |
@@ -94,11 +94,13 @@ The chat never opens by itself. Earlier answers are one click away, under the ch
 
 <img src="docs/images/settings.png" alt="DeskPilot settings with Mode, Model and Theme" align="right" width="380">
 
-**Robot** is the default. It goes as fast as the apps and the model allow. You can use the mouse between actions.
+**Robot** is the default. It goes as fast as the apps and the model allow.
 
 **Human** moves, types and reads at a natural pace, with an estimate of the time left. It was made for a university robotics demonstration, where people need to follow what the machine is doing. It can also make and correct small typos in web forms, Word and Notepad, which you can turn off in Advanced.
 
-Both modes use the same task loop and browser checks for drag and drop, search fields, exact page links and targets that shift while a page loads. Human pauses when you move the mouse or type. It also pauses to read each view before scrolling further.
+Both modes use the same task loop and browser checks for drag and drop, search fields, exact page links and targets that shift while a page loads. In both, using the mouse or the keyboard does not stop the task. <kbd>Esc</kbd> does. Human also reads each page before acting on it: about 200 words per minute for questions and documents, faster for forms and searches, and it takes a moment to decide before each answer.
+
+**Background mode** is a switch that works with either one. DeskPilot puts away its bar, its answers and its taskbar button while it works, and asks Windows to capture without the yellow border. Its icon stays by the clock, usually under the hidden icons. Click it to pause a running task or to read the answer. Only DeskPilot's own windows are put away: the pointer, the typing and the apps it uses stay on screen. It is off by default.
 
 <br clear="right">
 

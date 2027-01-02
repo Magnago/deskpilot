@@ -43,6 +43,14 @@ internal static class UiTrial
             models.Items.Cast<string>().SequenceEqual(["Terra · Medium","Haiku · Medium","Haiku API"]),"single dropdown contains all three models");
         Check(buttons.Select(b=>b.Text).SequenceEqual(["Human","Robot"])&&buttons[1].Selected&&view.SelectedPace==Pace.Robot&&
             !view.AutoEstimate&&!view.DraftCorrections&&!slips.Enabled,"Robot is the default mode");
+        var hide=WithText<FlightSwitch>("Background mode");
+        Check(!hide.Checked&&!view.Stowed,"Background mode is off by default");
+        foreach(var mode in buttons){
+            Press(mode);hide.Checked=true;
+            Check(hide.Checked&&mode.Selected,"Background mode works with "+mode.Text);
+            hide.Checked=false;
+        }
+        Check(hide.Top>picker.Bottom&&models.Top>hide.Bottom&&hide.Enabled,"Background mode sits between Mode and Model");
         Press(buttons[0]);
         Check(buttons[0].Selected&&view.SelectedPace==Pace.Humanized&&view.AutoEstimate&&slips.Checked&&slips.Enabled&&view.DraftCorrections,"Human has natural timing, live estimates and draft corrections");
         Check(models.Top>picker.Bottom&&more.Top>models.Bottom&&view.ClientRectangle.Contains(more.Bounds),"main rows fit without overlap");
@@ -62,7 +70,7 @@ internal static class UiTrial
                     estimate.Visible!=basic&&focus.Visible!=basic&&duration.Visible!=basic&&vision.Visible!=basic,"page visibility "+name);
                 if(basic){
                     models.DroppedDown=true;
-                    Check(models.DroppedDown&&models.Items.Count==4,"native model dropdown opens");
+                    Check(models.DroppedDown&&models.Items.Count==3,"native model dropdown opens");
                     models.DroppedDown=false;
                 }
                 using var pixels=new Bitmap(view.Width,view.Height);

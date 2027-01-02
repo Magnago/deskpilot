@@ -12,22 +12,29 @@ internal sealed class TakeoverWatch(CancellationTokenSource request):IAsyncDispo
     internal bool Taken=>Volatile.Read(ref taken)!=0;
     internal bool Escape=>Volatile.Read(ref escape)!=0;
     internal Exception? Failure{get;private set;}
-    // Only the keyboard ends the run. The mouse stays with the operator between steps.
+    // The mouse stays with the operator between steps.
     internal bool SharesMouse{get;private set;}
-    sealed class Both(IDisposable first,IDisposable? second):IDisposable{
-        public void Dispose(){second?.Dispose();first.Dispose();}
+    sealed class All(params IDisposable?[] parts):IDisposable{
+        public void Dispose(){foreach(var part in parts)part?.Dispose();}
     }
-    // With a shared mouse only the keyboard, and a click on the badge, end the run.
+    // With shared devices only Esc, F8 and a click on the badge interrupt the run.
     internal Task Start(bool shareMouse=false,Action? badge=null)=>Start(notify=>{
         SharedMouse? mouse=null;
         if(shareMouse){
-            mouse=new SharedMouse(badge);
-            // Without the shared mouse, any movement pauses the task as in Human mode.
+            mouse=new SharedMouse(badge){Passes=p=>Background.Active&&Background.OnTray(p)};
+            // Without the shared mouse, any movement pauses the task.
             try{mouse.Listen();SharesMouse=true;}catch(System.ComponentModel.Win32Exception){mouse.Dispose();mouse=null;}
         }
-        var receiver=new TakeoverMonitor(()=>notify(Desktop.EscapeHeld()),dedicatedThread:true,mouse:mouse==null);
-        try{receiver.Listen();return new Both(receiver,mouse);}
-        catch{mouse?.Dispose();receiver.Dispose();throw;}
+        SharedKeyboard? keys=null;
+        if(shareMouse){
+            keys=new SharedKeyboard(()=>notify(true));
+            // Without it, typing pauses the task.
+            try{keys.Listen();}catch(System.ComponentModel.Win32Exception){keys.Dispose();keys=null;}
+        }
+        if(mouse!=null&&keys!=null)return new All(keys,mouse);
+        var receiver=new TakeoverMonitor(()=>notify(Desktop.EscapeHeld()),dedicatedThread:true,mouse:mouse==null,keys:keys==null);
+        try{receiver.Listen();return new All(keys,mouse,receiver);}
+        catch{keys?.Dispose();mouse?.Dispose();receiver.Dispose();throw;}
     });
 
     internal Task Start(Func<Action<bool>,IDisposable> subscribe){

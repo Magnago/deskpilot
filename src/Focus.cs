@@ -28,6 +28,8 @@ internal sealed partial class Workspace
         onFocus??=(_,_,hwnd,_,_,_,_)=>{
             if(!IsHandleCreated||IsDisposed||!autoContext.Checked||lastActive==hwnd)return;
             if(hwnd!=Handle&&InternalWindow(hwnd))return;
+            // The taskbar and the hidden icons are only the way to the bar.
+            if(background.Checked&&Background.IsTray(hwnd))return;
             if(hwnd==Handle&&running==null&&lastActive!=0&&!InternalWindow(lastActive))previousWindow=lastActive;
             if(hwnd!=Handle&&running==null)previousWindow=0;
             lastActive=hwnd;
@@ -46,6 +48,7 @@ internal sealed partial class Workspace
         if(((long)m.WParam&0xffff)!=0){
             if(running==null&&autoContext.Checked){
                 var prior=m.LParam!=0?m.LParam:mouseOrigin!=0&&mouseOrigin!=Handle?mouseOrigin:lastActive;
+                if(background.Checked&&Background.IsTray(prior))prior=lastActive;
                 if(prior!=0&&!InternalWindow(prior))previousWindow=prior;
             }
         }

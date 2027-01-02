@@ -93,11 +93,13 @@ internal sealed partial class Desktop
         var end=new Point(region.Right-1,region.Bottom-1);
         Ready(start);
         if(human!=null){
+            using var mouse=new SharedMouse.Hold();
+            await mouse.Take(stop);
             await Move(ctx.Window,region.Location);
             Ready(region.Location);
             using var guide=new RegionSelection();
             void Track(Point p){
-                guide.Track(region,p);
+                if(!Background.Active)guide.Track(region,p);
                 observe?.Invoke(RegionSelection.Extent(region,p));
             }
             Track(region.Location);

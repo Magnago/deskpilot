@@ -112,7 +112,7 @@ internal sealed partial class Workspace
         meter.TextChanged+=(_,_)=>hints.SetToolTip(meter,meter.Text);
         status.TextChanged+=(_,_)=>hints.SetToolTip(status,status.Text);
         send.TabIndex=1;chatButton.TabIndex=2;settings.TabIndex=3;
-        Controls.AddRange([input,send,chatButton,settings,workingText,status,pause,close,log,feed,talk,details,fold,meter,screenshots,modePicker,provider,look,modeHint,modelHint,summary,more,inference,estimate,draftCorrections,video,duration,cues,chrome,autoWindow,pin,autoMode,autoInfo,autoContext,contextInfo,min,exit,prefsLabel,keysLabel,..settingsLabels]);
+        Controls.AddRange([input,send,chatButton,settings,workingText,status,pause,close,log,feed,talk,details,fold,meter,screenshots,modePicker,provider,look,modeHint,modelHint,summary,more,inference,estimate,draftCorrections,video,duration,cues,chrome,autoWindow,pin,autoMode,autoInfo,autoContext,contextInfo,background,backgroundInfo,min,exit,prefsLabel,keysLabel,..settingsLabels]);
         foreach(var b in new[]{chatButton,settings,send,fold,min,exit})hints.SetToolTip(b,b.Text);
 
         hints.SetToolTip(video,"Hybrid, Sheet and Frames use Windows live capture with a system border. Snapshots captures one view at a time. All modes use Windows mouse and keyboard input.");
@@ -122,7 +122,7 @@ internal sealed partial class Workspace
             "Act on screen. No routine prompts.":"Look and explain only. No input.";
         hints.SetToolTip(inference,"Terra Medium only. Fast may use more of your Codex allowance. End session to change.");
         hints.SetToolTip(provider,"Terra Medium uses ChatGPT via Codex. Haiku Medium uses Claude Code. Haiku API uses ANTHROPIC_API_KEY. End session to change.");
-        hints.SetToolTip(modePicker,"Human paces the robot's actions. Robot skips simulated delays and lets you keep using the mouse. In Human, any mouse or keyboard use pauses the task.");
+        hints.SetToolTip(modePicker,"Human paces the robot's actions. Robot skips simulated delays. You can keep using the mouse in both. Only Esc stops the task.");
         hints.SetToolTip(draftCorrections,"Occasional typing slips in ordinary web fields and in verified Notepad and Word drafts. Exact text is checked after correction. An interruption can leave a partial edit.");
         hints.SetToolTip(estimate,"Plan a manual review locally using text or word counts. No model or desktop actions.");
         estimate.Click+=(_,_)=>{
@@ -175,7 +175,12 @@ internal sealed partial class Workspace
             ArrangeView();
         };
         hints.SetToolTip(screenshots,"View, save or discard screenshots before ending this session");
-        min.Click+=(_,_)=>{ShowDrawer(Drawer.None);WindowState=FormWindowState.Minimized;};
+        min.Click+=(_,_)=>{
+            ShowDrawer(Drawer.None);
+            if(background.Checked)Stow();else WindowState=FormWindowState.Minimized;
+        };
+        hints.SetToolTip(background,"Works with Human and Robot. Hides the bar, the answers and the capture border during a task. Open DeskPilot from the hidden icons by the clock. Opening it pauses a running task.");
+        SetupBackground();
         exit.Click+=(_,_)=>Close();
         pin.CheckedChanged+=(_,_)=>Raise(pin.Checked);
         pulse.Tick+=(_,_)=>{
@@ -203,7 +208,7 @@ internal sealed partial class Workspace
     }
     void ClearTranscript(){feed.ClearMessages();log.Clear();unread=false;}
     void UpdateWorking(){
-        if(running==null||IsDisposed||!IsHandleCreated)return;
+        if(running==null||quiet||stowed||IsDisposed||!IsHandleCreated)return;
         var elapsed=Environment.TickCount64-busyStart;
         var waiting=running.IsCancellationRequested?(pausing?"Pausing…":"Stopping…"):null;
         string? left=waiting==null?forecast?.Caption:null;
@@ -242,10 +247,12 @@ internal sealed partial class Workspace
     void StartRun(){
         Raise(pin.Checked);unread=false;ShowDrawer(Drawer.None);
         busyStart=Environment.TickCount64;badgeFailed=false;
+        kept=null;quiet=background.Checked&&!selecting;
+        if(quiet)Tuck(true);
         UpdateWorking();pulse.Start();
     }
     void EndRun(){
-        pulse.Stop();working.Dismiss();Raise(pin.Checked);Tuck(false);
+        quiet=false;pulse.Stop();working.Dismiss();Raise(pin.Checked);Tuck(false);
         ShowDrawer(Drawer.None);
     }
     int Cluster(bool sending)=>D(8)+D(28)*2+D(2)+(sending?D(34):0);
@@ -281,7 +288,7 @@ internal sealed partial class Workspace
             barHeight=stacked?D(11)+h+D(41):D(42);
             stateHeight=Busy?D(44):0;
             int top=barHeight+stateHeight;
-            int body=prefs?D(advanced?424:297):drawer==Drawer.Chat?Math.Clamp(feed.MeasureHeight(width-D(22))+D(104),D(210),D(396)):chatOpen?D(396):0;
+            int body=prefs?D(advanced?424:341):drawer==Drawer.Chat?Math.Clamp(feed.MeasureHeight(width-D(22))+D(104),D(210),D(396)):chatOpen?D(396):0;
             body=Math.Min(body,Math.Max(0,work.Height-top-D(32)));
             int tall=top+body;
             radius=stacked||drawer!=Drawer.None||Busy?D(20):tall/2f;
@@ -321,15 +328,17 @@ internal sealed partial class Workspace
             At(exit,width-D(50),top+D(12),D(32),D(32),prefs);
             At(more,advanced?D(158):width-D(140),advanced?top+D(10):tall-D(49),D(116),D(36),prefs);
             int x=D(124), span=width-x-D(24);
-            int yMode=top+D(53), yModel=top+D(122);
+            int yMode=top+D(53), yHide=top+D(119), yModel=top+D(166);
             At(settingsLabels[2],D(24),yMode,D(94),D(36),basic);
             At(modePicker,x,yMode,span,D(36),basic);
             At(modeHint,x+D(4),yMode+D(37),span-D(4),D(24),basic);
+            At(background,D(24),yHide,D(172),D(34),basic);
+            At(backgroundInfo,D(200),yHide,width-D(224),D(34),basic);
             At(settingsLabels[0],D(24),yModel,D(94),D(34),basic);
             At(provider,x,yModel+Math.Max(0,(D(34)-provider.PreferredHeight)/2),span,provider.PreferredHeight,basic);
             At(modelHint,x+D(4),yModel+D(35),span-D(4),D(24),basic);
-            At(settingsLabels[5],D(24),top+D(189),D(94),D(36),basic);
-            At(look,x,top+D(189),span,D(36),basic);
+            At(settingsLabels[5],D(24),top+D(233),D(94),D(36),basic);
+            At(look,x,top+D(233),span,D(36),basic);
             At(summary,D(24),tall-D(49),width-D(174),D(36),basic);
 
             // Keep the less frequently used controls on their own page.

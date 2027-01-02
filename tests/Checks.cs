@@ -191,6 +191,9 @@ static class Checks
             return 0;
         }
         if(args is ["--pace-check"]){Task.Run(NaturalPaceChecks.Run).GetAwaiter().GetResult();return 0;}
+        if(args is ["--page-reading",var picture,var wish,..var heights]){
+            NaturalPaceChecks.Explain(picture,wish,[..heights.Select(int.Parse)]).GetAwaiter().GetResult();return 0;
+        }
         if(args is ["--forecast-check"])return TaskForecastChecks.Session().GetAwaiter().GetResult();
         if(args is ["--badge-preview",var output]){
             Look.Choose(output.Contains("light")?Theme.Light:Theme.Dark);

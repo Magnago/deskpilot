@@ -17,6 +17,7 @@ static class Program
             if(form.IsDisposed||!form.IsHandleCreated)return;
             try{
                 form.BeginInvoke(()=>{
+                    if(form is Workspace {Stowed:true} away){away.Reveal();return;}
                     if(form.IsDisposed||!form.Visible||!form.Enabled||
                        form is Workspace {IsRunning:true})return;
                     if(form.WindowState==FormWindowState.Minimized)form.WindowState=FormWindowState.Normal;

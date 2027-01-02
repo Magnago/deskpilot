@@ -229,6 +229,10 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
         // The forecast accompanies Human mode. Without a target, the work sets the pace.
         behavior?.Begin(request,resume,targetSeconds,natural:forecast!=null&&!InputRules.Private(request)&&!InputRules.NoScreen(request));
         double afterPlanMs=0;
+        // Reading of ordinary pages, in the order the plan uses them.
+        var study=targetSeconds==0?behavior?.Screen:null;
+        long eyes=0;
+        bool acted=false;
         bool naturalReading=behavior?.Target?.Natural==true;
         var timedReading=naturalReading||behavior is {Intent:AttentionTask.Study or AttentionTask.Compare}&&!InputRules.Sensitive(request)
             ?behavior!.Target:null;
@@ -352,6 +356,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
         List<Frame> earlier=[];
         WindowContext? earlierOwner=null;
         desktop.Return=ctx=>desktop.Reclaim(ctx,known);
+        desktop.Earlier=closed=>slots.LastOrDefault(w=>w.Pid==closed.Pid&&w.Window!=closed.Window&&w.Alive);
         // Until the task has a window, it does not matter which one the operator is using.
         void AnyWindow(){if(active==null&&SharedMouse.Live!=null)operatorWindow=Desktop.Front();}
         async Task RestAfterScroll(WindowContext owner,Frame? before=null){
@@ -447,7 +452,11 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                 try{
                     // Recovery runs inside the guarded loop so that a second
                     // interruption is handled the same way as the first.
-                    if(await desktop.Reclaim(active,known))log("Back to the task window");
+                    if(await desktop.Reclaim(active,known)){
+                        log("Back to the task window");
+                        // The title bar fades back. A picture taken now would not match the next one.
+                        if(!robot)await Task.Delay(300,ct);
+                    }
                     if(handback){
                         handback=false;recover=false;
                         if(active==null)throw new OperatorIntervention("The task lost focus before selecting a window.");
@@ -557,7 +566,15 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                             // Continue in the pane the model chose, not simply in the middle.
                             if(human!=null){
                                 Activity="Reading";
-                                await Task.Delay(human.ReadingMilliseconds(frame),ct);
+                                int look=human.ReadingMilliseconds(frame);
+                                if(study!=null&&frame.Host==null&&desktop.Hidden.Length==0){
+                                    study.View(await study.Measure(frame,true,ct),ScreenReading.Results(active.Window));
+                                    var above=study.To(null);
+                                    look=Math.Max(look,above.ReadMs);
+                                    forecast?.Studying(look/1000d);
+                                    if(above.Words>0)log(above.Note);
+                                }
+                                await Task.Delay(look,ct);
                             }
                             var at=scrolledAt is {} place?place:await desktop.ReadingPoint(active,frame);
                             int ticks=desktop.ReadingTicks(active,frame);
@@ -769,6 +786,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                     var payload=JsonSerializer.Serialize(new{
                         webGuidance=links!=null&&active?.App?.IsBrowser==true?PageLinks.Guidance:null,
                         tabReview=tabs is {Complete:false}?tabs.Hint(panel):null,
+                        questionOrder=study is {Ordered:true}&&permitScreen&&frame!=null&&!observeOnly?ScreenReading.Order:null,
                         attention=permitScreen&&frame!=null?behavior?.Hint():null,
                         comparisonGuidance=comparisonScroll?ScanPair.Offer:null,
                         comparisonEdge,entryCoverage=checkCoverage?ScanPair.Coverage:null,
@@ -814,6 +832,17 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                         round<RecoveryBudget.Decisions-2;
                     // The natural pace measures the same view once, below.
                     var readingSample=mayReview&&!naturalReading?readingWork!.Measure(frame!,ct):null;
+                    Frame? page=null;
+                    Task<ScreenReading.Run[]?>? paging=null;
+                    bool passage=false;
+                    if(study!=null&&human!=null&&frame is {Host:null}&&active!=null&&permitScreen&&!observeOnly&&!duplicate&&!unchangedReview&&!sameAsPrevious&&
+                       draft==null&&!restricted&&!review.Disputed&&!disputedForm&&entryCheck==null&&transferCheck==null&&transferOrigin==null&&
+                       word==null&&wordProof==null&&exactRequest==null&&finalForm==null&&formResultOwner==null&&priorPress==null&&
+                       desktop.PendingInsertion==null&&!desktop.AwaitingEditor&&clip==null&&desktop.Hidden.Length==0&&!AccessGate.Stuck(active.Pid)){
+                        page=frame;
+                        paging=study.Measure(frame,active.App?.IsBrowser==true,ct);
+                        if(acted||eyes==0){eyes=Environment.TickCount64;acted=false;}
+                    }
                     // Small movements of a resting hand, only while nothing typed, moved or
                     // submitted is waiting to be confirmed.
                     IdleHand? resting=null;
@@ -824,17 +853,53 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                         pointer=idle.Stop();
                         if(idle.Moves>0)desktop.Metrics.Milliseconds("idle-moves",idle.Moves);
                     }
-                    if(human!=null&&!robot&&auto&&!observeOnly&&!resume&&!restricted&&permitScreen&&validation==null&&active!=null&&frame is {Host:null}&&
+                    bool mayRest=human!=null&&!robot&&auto&&!observeOnly&&!resume&&!restricted&&permitScreen&&validation==null&&active!=null&&frame is {Host:null}&&
                        draft==null&&!review.Disputed&&!disputedForm&&entryCheck==null&&transferCheck==null&&transferOrigin==null&&word==null&&wordProof==null&&
                        exactRequest==null&&finalForm==null&&formResultOwner==null&&priorPress==null&&desktop.PendingInsertion==null&&
                        !desktop.AwaitingEditor&&clip==null&&desktop.Hidden.Length==0&&!AccessGate.Stuck(active.Pid)&&
-                       active.App?.IsBrowser==true){
-                        resting=desktop.Rest(active,frame,pointer);
+                       active.App?.IsBrowser==true;
+                    if(mayRest){
+                        resting=desktop.Rest(active!,frame!,pointer);
                         drifting=resting?.Run();
+                    }
+                    async Task Settle(){
+                        Hold();
+                        if(drifting==null)return;
+                        await drifting.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                        drifting=null;
+                        // A display refresh may briefly report the position before the last one.
+                        for(int i=0;i<4&&SharedMouse.At!=pointer;i++)await Task.Delay(15);
+                    }
+                    // Read and decide before a step. Time already spent on this view counts.
+                    async Task Consider(VisualAction[] plan,int i){
+                        if(study==null||page==null||!ReferenceEquals(page,frame)||active==null||!plan[i].Fits(page))return;
+                        var step=study.Before(plan,i);
+                        if(step.Total==0)return;
+                        int spent=(int)Math.Max(0,Environment.TickCount64-eyes);
+                        int left=Math.Max(0,step.Total-spent);
+                        if(step.Total>=1000)log(step.Note);
+                        eyes=Environment.TickCount64+left;
+                        if(left<60)return;
+                        forecast?.Studying(left/1000d);
+                        if(mayRest&&left>900){
+                            resting=desktop.Rest(active,page,pointer);
+                            drifting=resting?.Run();
+                        }
+                        try{
+                            int deciding=Math.Min(left,step.ThinkMs);
+                            Activity="Reading";
+                            await Task.Delay(left-deciding,ct);
+                            if(deciding>0){Activity="Thinking";await Task.Delay(deciding,ct);}
+                        }finally{await Settle();}
+                        afterPlanMs+=left;
+                        await desktop.Reclaim(active,known);
+                        if(!Desktop.InFront(operatorWindow))throw new InteractionChangedException("Focus changed while reading.");
+                        if(!active.Alive||!page.SameWindow())throw new StaleCapture("View changed while reading. Discarded the plan.");
+                        active=Desktop.Refresh(active);Bind(active);
                     }
                     var stream=new PlanStream(()=>desktop.Metrics.Record("first-delta",planStart),a=>{
                         prefixAt=InteractionTiming.Now;
-                        bool enabled=tabs is not {Complete:false}&&readingSample==null&&clickEvidence?.HoldApproach!=true&&timedReading==null&&transferCheck==null&&word==null&&desktop.PendingInsertion==null&&finalForm==null&&(priorPress==null||priorPress.Owner!=active)&&!restricted&&exactRequest?.FocusedOnly!=true&&entryCheck==null&&!review.Disputed&&!disputedForm&&!desktop.AwaitingEditor&&!robot&&behavior?.AllowApproach!=false&&auto&&!observeOnly&&permitScreen&&video==VideoMode.Hybrid&&
+                        bool enabled=tabs is not {Complete:false}&&paging==null&&readingSample==null&&clickEvidence?.HoldApproach!=true&&timedReading==null&&transferCheck==null&&word==null&&desktop.PendingInsertion==null&&finalForm==null&&(priorPress==null||priorPress.Owner!=active)&&!restricted&&exactRequest?.FocusedOnly!=true&&entryCheck==null&&!review.Disputed&&!disputedForm&&!desktop.AwaitingEditor&&!robot&&behavior?.AllowApproach!=false&&auto&&!observeOnly&&permitScreen&&video==VideoMode.Hybrid&&
                             (validation==null||validation.IsCompletedSuccessfully&&previousView!.Matches(validation.Result))&&
                             !unchangedReview&&!duplicate&&draft==null&&
                             executed<RecoveryBudget.Actions&&!ct.IsCancellationRequested;
@@ -893,9 +958,23 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                     if(human!=null&&frame!=null&&active!=null&&!duplicate&&!unchangedReview&&!sameAsPrevious&&
                        (draft==null||entryReview!=null||captureDraft!=null||wordDraft!=null||inlineDraft!=null)){
                         int glance=human.ReadingMilliseconds(frame);
-                        if(timedReading!=null&&panel is not {Ready:false}&&(panelWords>0||!behavior!.RepeatedPassage)&&draft==null&&frame.Host==null&&desktop.Hidden.Length==0&&
+                        // The page shows whether this is a long text or questions. The request
+                        // alone decides only when the page could not be measured.
+                        bool document=SessionBehavior.DocumentRead(request);
+                        if(paging!=null&&(document||study!.MayRead)){
+                            study!.View(await paging,ScreenReading.Results(active.Window));
+                            document=study.LongText||document&&!study.Answering;
+                            if(document&&timedReading==null&&targetSeconds==0&&!InputRules.Sensitive(request)){
+                                behavior!.StartLongText(request);
+                                timedReading=behavior.Target;
+                                naturalReading=timedReading?.Natural==true;
+                            }
+                            log("Page / "+(study.Answering?"questions, one by one":document?"text, read from top to bottom":"other"));
+                        }
+                        if(timedReading!=null&&(document||panelWords>0||tabs!=null)&&panel is not {Ready:false}&&(panelWords>0||!behavior!.RepeatedPassage)&&draft==null&&frame.Host==null&&desktop.Hidden.Length==0&&
                            !AccessGate.Stuck(active.Pid)&&images.Length>0&&images[^1]==frame.Jpeg){
                             var place=position?.Direction==behavior!.ReadingDirection?position:null;
+                            passage=true;
                             if(naturalReading){
                                 outlook=new(TaskCreationOptions.RunContinuationsAsynchronously);
                                 double tick=Desktop.TickHeight(active,frame);
@@ -920,7 +999,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                         try{
                             var decision=await planning;
                             double modelMs=Stopwatch.GetElapsedTime(planStart,planComplete).TotalMilliseconds;
-                            outlook?.TrySetResult(timedReading!.Foresee(decision,request,behavior!.Intent,modelMs,viewTicks));
+                            outlook?.TrySetResult(timedReading!.Foresee(policy.NormalizeReply(decision,mode,comparisonScroll,out _),request,behavior!.Intent,modelMs,viewTicks));
                             if(!reading.IsCompleted){
                                 nextView?.Report(decision,frame!,comparisonScroll,Stopwatch.GetElapsedTime(planStart,planComplete).TotalMilliseconds,
                                     auto&&!resume&&!restricted&&!review.Disputed?pointer:null);
@@ -940,13 +1019,11 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                             throw new StaleCapture("Screen changed during follow-up validation.");
                     }
                     reply=await planning;
-                    }finally{
-                        Hold();
-                        if(drifting!=null){
-                            await drifting.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-                            // A display refresh may briefly report the position before the last one.
-                            for(int i=0;i<4&&SharedMouse.At!=pointer;i++)await Task.Delay(15);
-                        }
+                    }finally{await Settle();}
+                    if(paging!=null){
+                        study!.View(await paging,ScreenReading.Results(active!.Window));
+                        // A long document or panel was just read at its own pace.
+                        if(passage)study.Passage();
                     }
                     // These screens are now part of the conversation.
                     earlier.Clear();
@@ -1020,8 +1097,8 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                                 continue;
                             }
                         }
-                        if((readingSample!=null||mayReview&&outlook!=null)&&(pageReview==null||tabs==null)){
-                            int words=outlook!=null?timedReading!.LastWords:readingWork!.Count(prose);
+                        if((readingSample!=null||mayReview&&(outlook!=null||paging!=null))&&(pageReview==null||tabs==null)){
+                            int words=outlook!=null?timedReading!.LastWords:readingSample!=null?readingWork!.Count(prose):study!.Prose();
                             if(outlook==null&&words>0)log($"Reading / approximately {words} new words");
                             // A passage still being scrolled is not finished yet.
                             if((outlook==null||actions[0].Op!="scroll")&&readingWork!.Review(words,actions)){
@@ -1032,6 +1109,13 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                                 continue;
                             }
                         }
+                        if(actions.Length>0&&paging!=null&&page!=null&&ReferenceEquals(page,frame)&&round<RecoveryBudget.Decisions-8&&
+                           study!.OutOfOrder(actions) is {} order){
+                            forceImage=true;
+                            Receipt(order);
+                            continue;
+                        }
+                        if(actions.Length>0)await Consider(actions,0);
                         if(predicted!=null&&predicted!=actions[0])
                             throw new Reobserve("Plan changed during approach. No click or key sent.");
                         if(actions[0].Op=="verified"&&(draft==null||frame==null))throw new JsonException();
@@ -1261,7 +1345,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                                     ()=>desktop.Look(active),CheckOwner,ct);
                             desktop.Metrics.Record("answer-confirm",began);
                             ct.ThrowIfCancellationRequested();
-                            if(await desktop.Reclaim(active,known)&&entryCheck==null&&transferCheck==null)fresh=await desktop.Look(active);
+                            if(await desktop.Reclaim(active,known)&&entryCheck==null&&transferCheck==null){if(!robot)await Task.Delay(300,ct);fresh=await desktop.Look(active);}
                             if(SharedMouse.At!=pointer||!Desktop.InFront(operatorWindow)||!fresh.SameWindow())
                                 throw new Handoff("Input or focus changed during final review. Inspect the result.");
                             var now=Desktop.Refresh(active);
@@ -1307,7 +1391,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                             }
                             // A click elsewhere changes the window frame, and hover effects fade. Look again
                             // before asking the model twice. The picture still has to match exactly.
-                            for(int again=0;again<2&&SharedMouse.Live!=null&&robot&&actions[0].Op is ("verified" or "done")&&entryCheck==null&&transferCheck==null&&
+                            for(int again=0;again<2&&SharedMouse.Live!=null&&actions[0].Op is ("verified" or "done")&&entryCheck==null&&transferCheck==null&&
                                 captureDraft==null&&wordProof==null&&now==shownOwner&&!ResultReview.SameFrame(frame,fresh);again++){
                                 await Task.Delay(140,ct);
                                 fresh=await desktop.Look(active,check:false);
@@ -1366,7 +1450,7 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                         Receipt(FormFollowup.MissingNote);
                         continue;
                     }
-                    forecast?.Plan(actions,naturalReading?Stopwatch.GetElapsedTime(planStart,planComplete).TotalSeconds:null,(timedReading?.Owed??0)/1000);
+                    forecast?.Plan(actions,outlook!=null||paging!=null?Stopwatch.GetElapsedTime(planStart,planComplete).TotalSeconds:null,(timedReading?.Owed??0)/1000);
                     log($"Decision {decisions}   ·   {actions.Length} actions   ·   {model.Meter.Last.Total:N0} tokens"+
                         (forecast==null?"":"   ·   "+forecast.Caption));
                     if(actions[0].Op=="verified"){
@@ -1438,6 +1522,8 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                         var a=actions[i];
                         var releasedBeforeEntry=entryStart;
                         entryStart=null;
+                        // The next question is read, and decided, only after the last one is answered.
+                        if(i>0&&form==null&&wordPair==null&&batchTransfer==null&&!conditional&&!launchAddress)await Consider(actions,i);
                         Activity=ActivityFor(a.Op);
                         forecast?.BeginAction(a);
                         ct.ThrowIfCancellationRequested();
@@ -1683,9 +1769,11 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                         if(a.Op=="scroll"){
                             a=a with{Amount=desktop.WheelSent};
                             if(desktop.WheelStop!=null)Receipt(desktop.WheelStop);
+                            if(desktop.GlideSeconds>=1)log($"Read while scrolling / {desktop.GlideSeconds:F1} s");
                         }
                         if(!a.Read&&finalForm==null)formResultOwner=null;
                         executed++;forecast?.Completed(a.Op,a.Op=="scroll"?desktop.GlideSeconds:0);
+                        eyes=Environment.TickCount64;acted=true;
                         if(a.Op=="type"&&desktop.LastBrowserEdit!=null)browserEditAt=executed;
                         if(a.Op!="scroll"||a.Amount!=0){
                             budget.Completed(a.Op);
@@ -1895,6 +1983,8 @@ internal sealed class VisionSession(Provider mode,HttpClient? planner=null):IDis
                 finally{await Release();}
             }
             if(behavior!=null)log($"Session / request {behavior.Requests}, task {behavior.Intent}, load {behavior.Load}, layouts {behavior.Stored}, recovery {behavior.Cause}");
+            if(study is {Words:>0})
+                log($"Page reading / {study.Words} new words in {study.ReadingMs/1000:F1} s / {study.Answers} answers considered in {study.ThinkingMs/1000:F1} s / {study.Misses} unavailable");
             if(readingWork!=null&&!naturalReading)
                 log($"Reading / {readingWork.NewWords} estimated new prose words, {readingWork.Reviews} extra reviews, {readingWork.Misses} unavailable measurements");
             if(tabs is {Complete:false})log(tabs.Status+". Tab coverage unconfirmed.");

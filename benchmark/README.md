@@ -1,6 +1,6 @@
 # Benchmark
 
-Live tasks default to Robot mode. Add `--human` to use Human input, natural reading, the time estimate and pause on mouse or keyboard input. `sites.json` lists public websites. `lab.json` lists local pages served by `server.py`, which records what was really submitted.
+Live tasks default to Robot mode. Add `--human` to use Human input, natural reading, and the time estimate. `sites.json` lists public websites. `lab.json` lists local pages served by `server.py`, which records what was really submitted.
 
 **This uses your real mouse and keyboard, and your model allowance.** Tasks run one at a time in a throwaway browser profile. Press a key to stop.
 

@@ -136,6 +136,8 @@ internal sealed class SessionBehavior
         task is AttentionTask.Study or AttentionTask.Locate or AttentionTask.Compare&&
         !InputRules.Has(goal,@"ticks?|notches?|detents?|exactly \d+|exatamente \d+|\d+ (?:times|vezes|passos|cliques|rolagens|lines|linhas|pages|páginas)");
     internal TaskCadence? Target{get;private set;}
+    // Every other page. Kept on resume, so nothing already read is read again.
+    internal ScreenReading? Screen{get;private set;}
     internal double RoutineScale=>!Careful&&Priority!=WorkPriority.Precise&&Target!=null?Target.RoutineScale:1;
     // Working through material on screen, even when no verb says "read".
     internal static bool Reads(AttentionTask task,string goal)=>
@@ -151,6 +153,8 @@ internal sealed class SessionBehavior
             @"\b(?:read|summarize|summarise)\s+(?:(?:the|this|that|a|another|entire|whole|full|complete|following|attached|current|all|both|these)\s+){0,4}(?:articles?|reports?|passages?|documents?|papers?|texts?|chapters?|essays?|manuals?|stories|story|instructions?|guidelines?)\b"+
             @"|\b(?:leia|resuma)\s+(?:(?:o|a|os|as|este|esta|esses|estas|todo|toda|um|uma|outro|outra)\s+){0,4}(?:artigos?|relat[oó]rios?|trechos?|documentos?|textos?|cap[ií]tulos?|ensaios?|instruções|diretrizes)\b");
     }
+    // The page turned out to be a long text. Only then does it get document timing.
+    internal void StartLongText(string goal)=>Target??=TaskCadence.AtNaturalPace(clock,Intent,goal);
     internal void StartPageReview(AttentionTask kind,string goal){
         Intent=kind;
         InspectScroll=true;
@@ -176,6 +180,8 @@ internal sealed class SessionBehavior
         if(!(resume&&natural&&Target is {Natural:true}))
             Target=targetSeconds>0?new(targetSeconds,clock,Intent,resume||!InspectScroll?"":goal)
                 :natural&&DocumentRead(goal)?TaskCadence.AtNaturalPace(clock,Intent,goal):null;
+        if(!natural)Screen=null;
+        else if(!resume||Screen==null)Screen=new(Intent,goal,Style.Patience);
         // Even on resume, a current observation is required.
         scene=null;
     }
